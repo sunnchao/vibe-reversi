@@ -1,6 +1,7 @@
 import NodeModule from 'node:module';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FriendRequest, FriendResponse } from '../src/friends/rooms';
+import { HEARTBEAT_WRITE_MS } from '../src/friends/rooms';
 
 // Resolve the source explicitly, rather than the generated sibling index.js.
 const sourcePath = '../cloudfunctions/reversiRoom/index.ts';
@@ -206,29 +207,22 @@ describe('好友房云函数入口（真实 main / dispatchFriends）', () => {
     expect(db.documents.size).toBe(0);
   });
 
-  it('首次探测发现缺失 friendRooms 时创建集合，再执行真实建房事务', async () => {
-    db.exists = false;
+  it('直接进入事务建房，不再做事务外的集合探测', async () => {
     const room = await createRoom();
     expect(sdk.database).toHaveBeenCalledWith({ throwOnNotFound: false });
-    expect(db.collection).toHaveBeenCalledWith('friendRooms');
-    expect(db.probe).toHaveBeenCalledTimes(1);
-    expect(db.createCollection).toHaveBeenCalledTimes(1);
-    expect(db.createCollection).toHaveBeenCalledWith('friendRooms');
+    expect(db.probe).not.toHaveBeenCalled();
+    expect(db.createCollection).not.toHaveBeenCalled();
     expect(db.runTransaction).toHaveBeenCalledTimes(1);
-    expect(db.createCollection.mock.invocationCallOrder[0]).toBeLessThan(
-      db.runTransaction.mock.invocationCallOrder[0],
-    );
     expect(db.documents.get(room.code)?.data.hostId).toBe('host-openid');
     expect(db.attempts.map((attempt) => attempt.outcome)).toEqual(['committed']);
   });
 
   it.each(['collection not exists', 'Db or Table not exist'])(
-    '探测成功但事务报 %s 时创建集合并重试整个事务',
+    '事务报 %s 时创建集合并重试整个事务',
     async (message) => {
+      db.exists = false;
       db.missingMessage = `${message}: friendRooms`;
-      db.afterProbe = () => { db.exists = false; };
       const room = await createRoom();
-      expect(db.probe).toHaveBeenCalledTimes(1);
       expect(db.createCollection).toHaveBeenCalledTimes(1);
       expect(db.createCollection).toHaveBeenCalledWith('friendRooms');
       expect(db.runTransaction).toHaveBeenCalledTimes(2);
@@ -243,7 +237,7 @@ describe('好友房云函数入口（真实 main / dispatchFriends）', () => {
   );
 
   it('建集合后仍然缺失时只重试一次，返回云端错误且不写入', async () => {
-    db.afterProbe = () => { db.exists = false; };
+    db.exists = false;
     db.createCollection.mockResolvedValue(undefined);
     const response = await invoke('host-openid', { action: 'friends', op: 'create' });
     expect(response).toMatchObject({ ok: false, detail: db.missingMessage });
@@ -304,6 +298,9 @@ describe('好友房云函数入口（真实 main / dispatchFriends）', () => {
   it('真实读取带 _id 的文档，同步保存前剥离数据库保留字段', async () => {
     const room = await createRoom();
     db.attempts.length = 0;
+    // The first poll right after creating would only refresh a still-fresh
+    // heartbeat (no write); move time forward so this sync does persist.
+    vi.mocked(Date.now).mockReturnValue(1_730_000_000_000 + HEARTBEAT_WRITE_MS);
     const response = await invoke('host-openid', { action: 'friends', op: 'sync', code: room.code });
     expect(response.ok).toBe(true);
     const [attempt] = db.attempts;
@@ -312,6 +309,24 @@ describe('好友房云函数入口（真实 main / dispatchFriends）', () => {
     expect(attempt.writes[0].data).not.toHaveProperty('_id');
     expect(attempt.writes[0].data).toMatchObject({ code: room.code, hostId: 'host-openid' });
     expect(db.documents.get(room.code)?.data).not.toHaveProperty('_id');
+  });
+
+  it('没有新资料时不写库，只把心跳留到下一次到期再持久化', async () => {
+    const room = await createRoom();
+    db.attempts.length = 0;
+    const fresh = await invoke('host-openid', { action: 'friends', op: 'sync', code: room.code });
+    expect(fresh.ok).toBe(true);
+    expect(fresh.room?.hostSeen).toBe(1_730_000_000_000);
+    expect(db.attempts).toHaveLength(1);
+    expect(db.attempts[0].writes).toEqual([]);
+    expect(db.documents.get(room.code)?.data.hostSeen).toBe(room.hostSeen);
+
+    vi.mocked(Date.now).mockReturnValue(1_730_000_000_000 + HEARTBEAT_WRITE_MS);
+    const stale = await invoke('host-openid', { action: 'friends', op: 'sync', code: room.code });
+    expect(stale.ok).toBe(true);
+    expect(db.attempts).toHaveLength(2);
+    expect(db.attempts[1].writes).toHaveLength(1);
+    expect(db.documents.get(room.code)?.data.hostSeen).toBe(1_730_000_000_000 + HEARTBEAT_WRITE_MS);
   });
 
   it.each([
@@ -323,8 +338,9 @@ describe('好友房云函数入口（真实 main / dispatchFriends）', () => {
     const message = error instanceof Error ? error.message : String(error);
     expect(response).toEqual({
       ok: false,
-      error: '云端服务暂不可用，请检查环境、集合和云函数部署状态',
+      error: '棋桌暂时有点忙，请稍后再试。',
       detail: message.slice(0, 500),
+      transient: true,
     });
     expect(response.detail).toHaveLength(500);
     expect(db.runTransaction).toHaveBeenCalledTimes(1);

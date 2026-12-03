@@ -8,6 +8,10 @@ import type { Color, FriendGame, SkillKey, Variant } from './game';
 
 export const INVITE_TTL = 10 * 60 * 1000;
 export const DISCONNECT_MS = 90 * 1000;
+// Polls double as heartbeats. Writing the room document on every poll (every
+// 1.5s per player) makes normal traffic collide with move transactions, so a
+// steady heartbeat is persisted at most this often.
+export const HEARTBEAT_WRITE_MS = 10 * 1000;
 
 export interface FriendRoom {
   code: string;
@@ -46,6 +50,14 @@ export interface FriendResponse {
   room?: FriendRoom;
   color?: Color;
   error?: string;
+  /**
+   * A retryable transport/cloud/timing hiccup. Clients should resync quietly
+   * instead of showing `error` to the player. Only set on infrastructure
+   * failures, never on rule-level rejections.
+   */
+  transient?: boolean;
+  /** Server-side diagnostic detail; for logs, never for the player. */
+  detail?: string;
 }
 
 export interface FriendRoomStore {
@@ -100,8 +112,8 @@ function profileOf(request: FriendRequest): { name?: string; avatar?: string } {
   return { name: request.name?.trim() || undefined, avatar: sharedAvatar(request.avatar) || undefined };
 }
 
-function failure(error: string): FriendResponse {
-  return { ok: false, error };
+function failure(error: string, transient = false): FriendResponse {
+  return { ok: false, error, ...(transient ? { transient: true } : {}) };
 }
 
 function seen(room: FriendRoom, color: Color, now: number): void {
@@ -191,18 +203,27 @@ export async function dispatchFriends(
   // A returning host (e.g. opening their own shared invite) may refresh their own profile.
   if (request.op === 'sync' || request.op === 'join') {
     const self = profileOf(request);
+    let profileChanged = false;
     if (color === 1) {
-      if (self.name) room.hostName = self.name;
-      if (self.avatar) room.hostAvatar = self.avatar;
+      if (self.name && self.name !== room.hostName) { room.hostName = self.name; profileChanged = true; }
+      if (self.avatar && self.avatar !== room.hostAvatar) { room.hostAvatar = self.avatar; profileChanged = true; }
     } else {
-      if (self.name) room.guestName = self.name;
-      if (self.avatar) room.guestAvatar = self.avatar;
+      if (self.name && self.name !== room.guestName) { room.guestName = self.name; profileChanged = true; }
+      if (self.avatar && self.avatar !== room.guestAvatar) { room.guestAvatar = self.avatar; profileChanged = true; }
     }
-    finishDisconnectedPeer(room, color, now);
+    const peerFinished = finishDisconnectedPeer(room, color, now);
+    const previousSeen = color === 1 ? room.hostSeen : room.guestSeen;
+    // A poll with nothing new to persist must not write. Besides saving quota,
+    // this keeps the document version stable so a move transaction in flight is
+    // not cancelled by a simultaneous heartbeat write from either player.
+    if (!profileChanged && !peerFinished && now - previousSeen < HEARTBEAT_WRITE_MS) {
+      seen(room, color, now);
+      return { ok: true, room: clone(room), color };
+    }
     return save(room, color);
   }
 
-  if (request.rev !== room.rev) return failure('棋局已更新，请同步后重试');
+  if (request.rev !== room.rev) return failure('棋局已更新，请同步后重试', true);
 
   if (request.op === 'leave') {
     if (color === 1) room.phase = 'closed';
@@ -224,7 +245,7 @@ export async function dispatchFriends(
   if (request.op === 'start' || request.op === 'rematch') {
     if (color !== 1) return failure('请等待房主开始这一局');
     if (!room.guestId) return failure('请先等待好友入座');
-    if (!peerLive(room, color, now)) return failure('好友暂时离线，请等待重连');
+    if (!peerLive(room, color, now)) return failure('好友暂时离线，请等待重连', true);
     if (request.op === 'start') {
       if (room.phase !== 'waiting' || room.game.over) return failure('当前不能开始，请等待或重新开局');
     } else {
@@ -238,7 +259,7 @@ export async function dispatchFriends(
     return save(room, color);
   }
 
-  if (room.phase !== 'playing' || room.game.over) return failure('当前不在对局中');
+  if (room.phase !== 'playing' || room.game.over) return failure('当前不在对局中', true);
   if (request.op === 'resign') {
     room.game = resignGame(room.game, color);
     room.phase = 'finished';
@@ -246,7 +267,7 @@ export async function dispatchFriends(
     return save(room, color);
   }
 
-  if (room.game.turn !== color) return failure('还没轮到你落子');
+  if (room.game.turn !== color) return failure('还没轮到你落子', true);
   const result = request.op === 'insight'
     ? applyInsight(room.game, color)
     : playMove(room.game, request.index!, color, request.skill ?? null);

@@ -13,6 +13,11 @@ interface TransactionStore {
   };
 }
 
+// The SDK retries a transaction when its read set was committed by a competing
+// request (both players sync and move through the same room document). The
+// default of 3 total attempts is easy to exhaust during simultaneous actions.
+const TRANSACTION_ATTEMPTS = 5;
+
 function transactionAdapter(store: TransactionStore): RoomDatabaseAdapter {
   return {
     async getRoom(roomId) {
@@ -60,13 +65,11 @@ export async function main(event: unknown): Promise<unknown> {
           try { await createCollection.call(db, 'friendRooms'); } catch {}
         }
       };
-      try {
-        await db.collection('friendRooms').limit(1).get();
-      } catch (error) {
-        if (isMissingCollection(error)) await createFriendRooms();
-      }
-      const runFriendsTransaction = () => db.runTransaction((transaction: TransactionStore) =>
-        dispatchFriends({
+      // No pre-flight read: a missing collection is detected by the transaction
+      // below, created once, and the transaction retried. This keeps every poll
+      // to a single round trip (important under the default function timeout).
+      const runFriendsTransaction = () => db.runTransaction(
+        (transaction: TransactionStore) => dispatchFriends({
           async get(code) {
             const result = await transaction.collection('friendRooms').doc(code).get();
             return (result.data as unknown as FriendRoom | null) ?? null;
@@ -76,7 +79,8 @@ export async function main(event: unknown): Promise<unknown> {
             delete data._id;
             await transaction.collection('friendRooms').doc(room.code).set({ data });
           },
-        }, event, openId)
+        }, event, openId),
+        TRANSACTION_ATTEMPTS,
       );
       try {
         return await runFriendsTransaction();
@@ -108,10 +112,17 @@ export async function main(event: unknown): Promise<unknown> {
     );
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
+    const input = event && typeof event === 'object' ? event as Record<string, unknown> : {};
+    // Keep the raw cause in the cloud-function log; the client only receives the
+    // generic message (and must not show it to players).
+    console.error('[reversiRoom] action failed', input.action, input.op, detail);
     return {
       ok: false,
-      error: '云端服务暂不可用，请检查环境、集合和云函数部署状态',
+      // Friendly even for older clients that still render `error` verbatim.
+      // The technical cause is in `detail` and the cloud-function log.
+      error: '棋桌暂时有点忙，请稍后再试。',
       detail: detail.slice(0, 500),
+      transient: true,
     };
   }
 }

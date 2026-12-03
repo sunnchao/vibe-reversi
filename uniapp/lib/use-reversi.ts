@@ -6,12 +6,15 @@ import {
   type Variant, type SkillKey,
 } from '../../src/friends/game';
 import { sharedAvatar, type FriendRoom, type FriendRequest } from '../../src/friends/rooms';
-import { FriendRoomClient } from './room-client';
+import { FriendRoomClient, isTransientFailure } from './room-client';
 import { MOTION_FEEDBACK_AVAILABLE, read, write, remove, loadPreferences, reducedMotion, watchReducedMotion, exitApplication, createFeedback, copyText, readText, extractRoomCode, roomLink, openPeer, dateLabel, readProfile, writeProfile, type PlayerProfile } from './platform';
 
 type TabScreen = 'home' | 'records' | 'chapters';
 type Screen = TabScreen | 'modes' | 'game' | 'room' | 'join' | 'result';
 type Sheet = 'settings' | 'skills' | 'skill-detail' | 'rules' | 'log' | 'replay' | 'share-room' | 'share-result' | 'resign' | 'pause' | 'leave' | 'replace-game' | 'copy-manually' | 'more' | 'exit';
+// Heartbeats are persisted at most every 10s server-side; allow that plus a
+// slow poll before treating the friend as offline in the UI.
+export const PEER_STALE_MS = 25000;
 const SCREEN_DEPTH: Record<Screen, number> = { home: 0, records: 0, chapters: 0, modes: 1, game: 2, room: 2, join: 2, result: 3 };
 const TITLES: Record<Screen, string> = { home: '翻盘棋', modes: '开一局', game: '黑白对弈', room: '好友棋桌', join: '加入棋桌', result: '落子成谱', records: '我的棋谱', chapters: '翻盘入门' };
 const SHEET_TITLES: Record<Sheet, string> = { settings: '设置', skills: '一手棋，一招变。', 'skill-detail': '', rules: '一页读懂黑白棋', log: '这一局的棋路', replay: '逐手回看', 'share-room': '把这一局，捎给好友。', 'share-result': '把这一局，留给下次。', resign: '这一局，先让一步？', pause: '先歇一会儿？', leave: '收起这张棋桌？', 'replace-game': '先收好当前这一局？', 'copy-manually': '手动复制文案', more: '更多', exit: '收起小程序？' };
@@ -92,7 +95,7 @@ export function useReversi() {
   const myColor = computed<Color>(() => state.room ? state.color : 1);
   const activeColor = computed<Color>(() => state.game?.mode === 'local' ? state.game.turn : myColor.value);
   const peerConnected = computed(() => !state.room || !!state.room.guestId && state.connection === 'connected'
-    && state.now - (state.color === 1 ? state.room.guestSeen : state.room.hostSeen) < 12000);
+    && state.now - (state.color === 1 ? state.room.guestSeen : state.room.hostSeen) < PEER_STALE_MS);
   const canPlay = computed(() => {
     const g = state.game;
     if (!g || g.over || state.busy || state.locked || state.thinking || state.insightPending || !state.visible) return false;
@@ -332,7 +335,10 @@ export function useReversi() {
     roomClient.watch(code, (room, color) => { if (current()) acceptRoom(room, color); }, (status, error) => {
       if (!current()) return;
       state.connection = status;
-      if (error && /没有入座|未找到|收起/.test(error)) { clearRoom(); navigate('home'); toast(error); }
+      if (error && /没有入座|未找到|收起/.test(error)) {
+        clearRoom(); navigate('home');
+        toast('这张棋桌已结束，请重新开一桌。');
+      }
     }, profilePayload);
   }
   async function roomRequest(op: FriendRequest['op'], extra: Partial<FriendRequest> = {}) {
@@ -347,7 +353,9 @@ export function useReversi() {
       const response = await roomClient.request(request);
       if (!current()) return null;
       if (!response.ok || !response.room) {
-        toast(response.error ?? '棋桌操作未完成。');
+        // Network/cloud hiccups are ours to absorb: resync quietly and let the
+        // connection indicator do the talking. Only rule-level messages surface.
+        if (!isTransientFailure(response)) toast(response.error ?? '棋桌操作未完成。');
         if (state.room) {
           const sync = await roomClient.request({ action: 'friends', op: 'sync', code: state.room.code, ...profilePayload() });
           if (!current() || !sync.ok || !sync.room) return null;
@@ -403,7 +411,10 @@ export function useReversi() {
       const response = await roomClient.request({ action: 'friends', op, code, ...profilePayload() });
       if (disposed || id !== roomGeneration) return;
       if (!response.ok || !response.room || !response.color || response.room.phase === 'closed') {
-        state.joinError = response.room?.phase === 'closed' ? '房主已收起棋桌' : response.error ?? '暂未找到这张棋桌。';
+        const error = response.error ?? '暂未找到这张棋桌。';
+        state.joinError = response.room?.phase === 'closed'
+          ? '房主已收起棋桌'
+          : isTransientFailure(response) ? '暂时没能连上棋桌，请稍后再试。' : error;
         return;
       }
       resetVisuals(); state.record = null; state.returnScreen = null;
