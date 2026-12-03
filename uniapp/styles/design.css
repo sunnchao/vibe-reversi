@@ -484,11 +484,97 @@ page {
   background: var(--felt-dark);
 }
 
-.reversi-app .table-photo .image {
+.reversi-app .table-scene {
+  position: relative;
   width: 100%;
-  aspect-ratio: 1100/733;
+  aspect-ratio: 3 / 2;
+  overflow: hidden;
+  background: var(--felt-dark);
+}
+
+.reversi-app .table-photo .image {
+  display: block;
+  width: 100%;
+  height: 100%;
   object-fit: contain;
 }
+
+/* #ifndef MP-WEIXIN */
+.reversi-app .home-stones {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity .36s ease;
+}
+
+.reversi-app .home-stones.fading {
+  opacity: 0;
+}
+
+.reversi-app .home-cell {
+  position: absolute;
+  transform: translate(-50%,-50%);
+}
+
+.reversi-app .home-stone {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  transform-origin: center;
+  backface-visibility: hidden;
+}
+
+.reversi-app .home-stone.black {
+  border: .5px solid rgba(134, 113, 79, .72);
+  background:
+    radial-gradient(ellipse at 38% 26%, rgba(145, 145, 129, .62) 0 5%, rgba(86, 87, 76, .34) 20%, transparent 43%),
+    radial-gradient(ellipse at 43% 36%, #40423a 0%, #20221d 48%, #090b08 100%);
+  box-shadow: 0 1px 1.5px rgba(0, 0, 0, .52), inset 0 1px 1px rgba(255, 255, 255, .12), inset 0 -1px 1px rgba(0, 0, 0, .58);
+}
+
+.reversi-app .home-stone.white {
+  border: .5px solid rgba(255, 250, 232, .86);
+  background:
+    radial-gradient(ellipse at 38% 25%, #fffef5 0%, #f4ead4 30%, #dfd1b2 72%, #bcac8a 100%);
+  box-shadow: 0 1px 1.5px rgba(0, 0, 0, .34), inset 0 1px 1px rgba(255, 255, 255, .9), inset 0 -1px 1px rgba(98, 78, 45, .22);
+}
+
+.reversi-app .home-stone.dropping {
+  animation: home-stone-drop .28s cubic-bezier(.2,.85,.2,1) both;
+}
+
+.reversi-app .home-stone.flipping {
+  animation: home-stone-flip .38s ease-in-out both;
+}
+
+@keyframes home-stone-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-20%) scale(.82);
+  }
+
+  68% {
+    opacity: 1;
+    transform: translateY(2%) scale(1.02);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes home-stone-flip {
+  0%, 100% {
+    transform: scaleX(1);
+  }
+
+  48% {
+    transform: scaleX(.05);
+  }
+}
+/* #endif */
 
 .reversi-app .photo-caption {
   display: flex;
@@ -2544,9 +2630,8 @@ page {
 }
 
 @media(max-height:730px) {
-  .reversi-app .home .table-photo .image {
-    max-height: 174px;
-    width: auto;
+  .reversi-app .home .table-scene {
+    width: min(100%,261px);
     margin: auto;
   }
 
@@ -2703,8 +2788,8 @@ page {
 }
 
 @media(max-height:600px) {
-  .reversi-app .home .table-photo .image {
-    max-height: 142px;
+  .reversi-app .home .table-scene {
+    width: min(100%,213px);
   }
 
   .reversi-app .home-title {

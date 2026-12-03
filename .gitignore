@@ -8,6 +8,7 @@ dist/
 .playwright-mcp/
 output/
 .local/
+.cloudbase/
 .env
 .env.*
 !.env.wechat.example

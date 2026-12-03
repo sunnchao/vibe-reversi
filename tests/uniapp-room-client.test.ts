@@ -108,12 +108,12 @@ describe('FriendRoomClient H5 transport', () => {
 
   it.each([[503, { ok: true }], [200, { unexpected: true }]])('handles server errors and incompatible JSON (%s)', async (status, data) => {
     const client = makeClient(); reply(status, data);
-    expect(await client.request(create)).toEqual({ ok: false, error: '棋桌服务暂不可用，请稍后重试。', transient: true });
+    expect(await client.request(create)).toEqual({ ok: false, error: '棋桌服务暂不可用，请稍后重试。' });
   });
 
   it('returns a recoverable message for network failure', async () => {
     const client = makeClient(); http.mockImplementationOnce(options => options.fail());
-    expect(await client.request(create)).toEqual({ ok: false, error: '棋桌连接中断，请检查网络后重试。', transient: true });
+    expect(await client.request(create)).toEqual({ ok: false, error: '棋桌连接中断，请检查网络后重试。' });
   });
 });
 
@@ -190,29 +190,6 @@ describe('FriendRoomClient polling lifecycle', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('absorbs one transient poll failure, then reports reconnecting and backs off', async () => {
-    const client = makeClient(); const current = room();
-    const request = vi.spyOn(client, 'request')
-      .mockResolvedValueOnce({ ok: false, error: '暂时无法连接棋桌', transient: true })
-      .mockResolvedValueOnce({ ok: false, error: '暂时无法连接棋桌', transient: true })
-      .mockResolvedValue({ ok: true, room: current, color: 1 });
-    const onStatus = vi.fn(); const onRoom = vi.fn(); client.watch(current.code, onRoom, onStatus);
-    await vi.advanceTimersByTimeAsync(900);
-    expect(request).toHaveBeenCalledTimes(1);
-    expect(onStatus).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1500);
-    expect(request).toHaveBeenCalledTimes(2);
-    expect(onStatus).toHaveBeenLastCalledWith('reconnecting', '暂时无法连接棋桌');
-    // The third poll waits a backed-off 3s instead of hammering the service.
-    await vi.advanceTimersByTimeAsync(2999);
-    expect(request).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(request).toHaveBeenCalledTimes(3);
-    expect(onStatus).toHaveBeenLastCalledWith('connected');
-    expect(onRoom).toHaveBeenCalledWith(current, 1);
-    client.stop();
-  });
-
   it('discards a response that arrives after stop and does not schedule another poll', async () => {
     const client = makeClient(); const pending = deferred<FriendResponse>();
     vi.spyOn(client, 'request').mockReturnValueOnce(pending.promise);
@@ -258,5 +235,105 @@ describe('FriendRoomClient polling lifecycle', () => {
     const client = makeClient(); vi.spyOn(client, 'request').mockResolvedValue({ ok: true, room: room() });
     client.watch('123456', () => client.stop(), vi.fn());
     await vi.advanceTimersByTimeAsync(900); expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('pushes realtime WeChat db.watch snapshots immediately, strips _id, and relaxes heartbeat to 4500ms', async () => {
+    let handlers!: { onChange(snapshot: { docs?: unknown[] }): void; onError?(error: unknown): void };
+    const close = vi.fn();
+    const doc = vi.fn(() => ({ watch: vi.fn((opts: typeof handlers) => { handlers = opts; return { close }; }) }));
+    const current = room();
+    const callFunction = vi.fn().mockResolvedValue({ result: { ok: true, room: current, color: 1 } });
+    vi.stubGlobal('wx', { cloud: { init: vi.fn(), callFunction, database: () => ({ collection: () => ({ doc }) }) } });
+
+    const client = makeClient(clientClass('mp-weixin'));
+    const onRoom = vi.fn(); const onStatus = vi.fn();
+    client.watch(current.code, onRoom, onStatus);
+    expect(doc).toHaveBeenCalledWith(current.code);
+
+    // Push arrives at 80ms over WebSocket before any 900ms poll fires.
+    await vi.advanceTimersByTimeAsync(80);
+    handlers.onChange({ docs: [{ ...current, _id: current.code, rev: 4 }] });
+    expect(onStatus).toHaveBeenCalledWith('connected');
+    expect(onRoom).toHaveBeenCalledTimes(1);
+    const pushed = onRoom.mock.calls[0][0] as Record<string, unknown>;
+    expect(pushed).toMatchObject({ code: current.code, rev: 4 });
+    expect(pushed).not.toHaveProperty('_id');
+    expect(onRoom.mock.calls[0][1]).toBeUndefined();
+
+    // Initial heartbeat still fires at 900ms, then relaxes to 4500ms instead of 1500ms.
+    await vi.advanceTimersByTimeAsync(820);
+    expect(callFunction).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(4499);
+    expect(callFunction).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(callFunction).toHaveBeenCalledTimes(2);
+
+    // nudge() coalesces profile edits to a quick 120ms sync.
+    client.nudge();
+    await vi.advanceTimersByTimeAsync(120);
+    expect(callFunction).toHaveBeenCalledTimes(3);
+
+    client.stop();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes an unreadable WeChat watcher (empty docs or onError) and falls back to 1500ms polling', async () => {
+    let handlers!: { onChange(snapshot: { docs?: unknown[] }): void; onError?(error: unknown): void };
+    const close = vi.fn();
+    const current = room();
+    const callFunction = vi.fn().mockResolvedValue({ result: { ok: true, room: current, color: 2 } });
+    vi.stubGlobal('wx', {
+      cloud: {
+        init: vi.fn(),
+        callFunction,
+        database: () => ({ collection: () => ({ doc: () => ({ watch: (opts: typeof handlers) => { handlers = opts; return { close }; } }) }) }),
+      },
+    });
+    const client = makeClient(clientClass('mp-weixin'));
+    const onStatus = vi.fn();
+    client.watch(current.code, vi.fn(), onStatus);
+    handlers.onChange({ docs: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(onStatus).not.toHaveBeenCalledWith('reconnecting', expect.anything());
+
+    await vi.advanceTimersByTimeAsync(900);
+    expect(callFunction).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(callFunction).toHaveBeenCalledTimes(2);
+    client.stop();
+  });
+
+  it('skips competing sync polls while a mutation is in flight and pre-warms within TTL', async () => {
+    const current = room();
+    const pendingMove = deferred<{ result: FriendResponse }>();
+    const callFunction = vi.fn()
+      .mockResolvedValueOnce({ result: { ok: true } })
+      .mockReturnValueOnce(pendingMove.promise)
+      .mockResolvedValue({ result: { ok: true, room: current, color: 1 } });
+    vi.stubGlobal('wx', { cloud: { init: vi.fn(), callFunction } });
+
+    const client = makeClient(clientClass('mp-weixin'));
+    client.warmup();
+    client.warmup();
+    expect(callFunction).toHaveBeenCalledTimes(1);
+    expect(callFunction).toHaveBeenLastCalledWith({ name: 'reversiRoom', data: { action: 'ping' } });
+
+    client.watch(current.code, vi.fn(), vi.fn());
+    const movePromise = client.request({ action: 'friends', op: 'move', code: current.code, rev: 1, index: 19 });
+    expect(callFunction).toHaveBeenCalledTimes(2);
+
+    // At 900ms, poll sees inflight move and skips sending a concurrent sync.
+    await vi.advanceTimersByTimeAsync(900);
+    expect(callFunction).toHaveBeenCalledTimes(2);
+
+    pendingMove.resolve({ result: { ok: true, room: { ...current, rev: 2 }, color: 1 } });
+    await movePromise;
+    // Successful mutation resets the 1500ms timer from completion.
+    await vi.advanceTimersByTimeAsync(1499);
+    expect(callFunction).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(callFunction).toHaveBeenCalledTimes(3);
+    client.stop();
   });
 });

@@ -5,19 +5,19 @@ import {
   type FriendGame, type MatchRecord, type Color, type Mode, type Difficulty,
   type Variant, type SkillKey,
 } from '../../src/friends/game';
-import { sharedAvatar, type FriendRoom, type FriendRequest } from '../../src/friends/rooms';
-import { FriendRoomClient, isTransientFailure } from './room-client';
+import { canChangeRoomColors, sharedAvatar, type FriendRoom, type FriendRequest } from '../../src/friends/rooms';
+import { FriendRoomClient } from './room-client';
+import { canResolveShareImage, ensureShareImageUrl, getShareImageUrl } from './share-image';
 import { MOTION_FEEDBACK_AVAILABLE, read, write, remove, loadPreferences, reducedMotion, watchReducedMotion, exitApplication, createFeedback, copyText, readText, extractRoomCode, roomLink, openPeer, dateLabel, readProfile, writeProfile, type PlayerProfile } from './platform';
+import { createSkillPractice, skillPracticeTargets, SKILL_KEYS, type SkillPractice } from './skill-practice';
 
 type TabScreen = 'home' | 'records' | 'chapters';
-type Screen = TabScreen | 'modes' | 'game' | 'room' | 'join' | 'result';
-type Sheet = 'settings' | 'skills' | 'skill-detail' | 'rules' | 'log' | 'replay' | 'share-room' | 'share-result' | 'resign' | 'pause' | 'leave' | 'replace-game' | 'copy-manually' | 'more' | 'exit';
-// Heartbeats are persisted at most every 10s server-side; allow that plus a
-// slow poll before treating the friend as offline in the UI.
-export const PEER_STALE_MS = 25000;
-const SCREEN_DEPTH: Record<Screen, number> = { home: 0, records: 0, chapters: 0, modes: 1, game: 2, room: 2, join: 2, result: 3 };
-const TITLES: Record<Screen, string> = { home: '翻盘棋', modes: '开一局', game: '黑白对弈', room: '好友棋桌', join: '加入棋桌', result: '落子成谱', records: '我的棋谱', chapters: '翻盘入门' };
-const SHEET_TITLES: Record<Sheet, string> = { settings: '设置', skills: '一手棋，一招变。', 'skill-detail': '', rules: '一页读懂黑白棋', log: '这一局的棋路', replay: '逐手回看', 'share-room': '把这一局，捎给好友。', 'share-result': '把这一局，留给下次。', resign: '这一局，先让一步？', pause: '先歇一会儿？', leave: '收起这张棋桌？', 'replace-game': '先收好当前这一局？', 'copy-manually': '手动复制文案', more: '更多', exit: '收起小程序？' };
+type Screen = TabScreen | 'modes' | 'game' | 'room' | 'join' | 'result' | 'skill-center' | 'skill-practice';
+type Sheet = 'settings' | 'skills' | 'skill-detail' | 'rules' | 'log' | 'replay' | 'share-room' | 'share-result' | 'swap-colors' | 'resign' | 'pause' | 'leave' | 'replace-game' | 'copy-manually' | 'more' | 'exit';
+const SCREEN_DEPTH: Record<Screen, number> = { home: 0, records: 0, chapters: 0, modes: 1, game: 2, room: 2, join: 2, result: 3, 'skill-center': 1, 'skill-practice': 2 };
+const TITLES: Record<Screen, string> = { home: '翻盘棋', modes: '开一局', game: '黑白对弈', room: '好友棋桌', join: '加入棋桌', result: '落子成谱', records: '我的棋谱', chapters: '翻盘入门', 'skill-center': '技能', 'skill-practice': '技能练习' };
+const SHEET_TITLES: Record<Sheet, string> = { settings: '设置', skills: '装配技能', 'skill-detail': '', rules: '一页读懂黑白棋', log: '这一局的棋路', replay: '逐手回看', 'share-room': '把这一局，捎给好友。', 'share-result': '把这一局，留给下次。', 'swap-colors': '好友想交换棋色', resign: '这一局，先让一步？', pause: '先歇一会儿？', leave: '收起这张棋桌？', 'replace-game': '先收好当前这一局？', 'copy-manually': '手动复制文案', more: '更多', exit: '收起小程序？' };
+const SKILL_PROGRESS_KEY = 'fanpan.skill-progress';
 export const CHAPTERS = [
   { name: '初识翻转', description: '夹住第一枚棋子，认识八个方向。', numeral: '一', diff: 'easy' as Difficulty },
   { name: '守住四角', description: '读懂角点的分量，与进阶对手切磋。', numeral: '二', diff: 'normal' as Difficulty },
@@ -52,15 +52,20 @@ export function useReversi() {
   const rawTotals = read('fanpan.totals', { games: 0, wins: 0, draws: 0 });
   const safeTotal = (key: 'games' | 'wins' | 'draws') => Math.max(0, Number(rawTotals?.[key]) || 0);
   const chapters = read<unknown>('fanpan.chapters', []);
+  const savedSkills = read<{ unlocked?: unknown; equipped?: unknown } | null>(SKILL_PROGRESS_KEY, null);
+  const savedUnlocked = savedSkills?.unlocked;
+  const unlockedSkills = Array.isArray(savedUnlocked) ? SKILL_KEYS.filter(key => savedUnlocked.includes(key)) : [];
+  const equippedSkill: SkillKey | null = unlockedSkills.find(key => key === savedSkills?.equipped) ?? null;
   const state = reactive({
     screen: 'home' as Screen, nav: '' as '' | 'push' | 'pop' | 'tab', tap: '', tapKey: 0,
     mode: 'room' as Mode, difficulty: 'easy' as Difficulty,
     variant: 'skills' as Variant, game: null as FriendGame | null, room: null as FriendRoom | null,
-    color: 1 as Color, connection: 'connected' as 'connected' | 'reconnecting', busy: false,
-    locked: false, thinking: false, insightPending: false, visible: true, now: Date.now(),
-    selectedSkill: 'bomb' as SkillKey, armed: null as SkillKey | null, hint: -1,
+    color: 1 as Color, connection: 'connected' as 'connected' | 'reconnecting', busy: false, creatingRoom: false,
+    locked: false, thinking: false, insightPending: false, visible: true, now: Date.now(), serverSkew: 0,
+    unlockedSkills, selectedSkill: equippedSkill as SkillKey | null,
+    practice: null as SkillPractice | null, armed: null as SkillKey | null, hint: -1,
     settings: loadPreferences(), sheet: null as Sheet | null, sheetOpen: false, sheetReturn: null as Sheet | null, skillDetail: 'bomb' as SkillKey,
-    toast: '', joinCode: '', joinError: '', manualText: '',
+    toast: '', joinCode: '', joinError: '', manualText: '', swapTarget: 2 as Color,
     records: savedRecords, totals: { games: safeTotal('games'), wins: safeTotal('wins'), draws: safeTotal('draws') },
     chaptersDone: Array.isArray(chapters) ? chapters.filter((n): n is number => Number.isInteger(n) && n >= 0 && n < 3) : [],
     record: null as MatchRecord | null, returnScreen: null as Screen | null,
@@ -82,6 +87,8 @@ export function useReversi() {
     };
   }
   function setProfile(next: Partial<PlayerProfile>) {
+    const prevName = profile.name;
+    const prevAvatar = profile.avatar;
     if (typeof next.name === 'string') profile.name = next.name.slice(0, 24);
     if (typeof next.avatar === 'string') {
       profile.avatar = next.avatar.slice(0, 2048);
@@ -89,16 +96,29 @@ export function useReversi() {
     }
     if (typeof next.avatarPreview === 'string') profile.avatarPreview = next.avatarPreview.slice(0, 2048);
     writeProfile(profile);
+    if ((profile.name !== prevName || profile.avatar !== prevAvatar) && state.room && state.visible && !disposed) {
+      roomClient.nudge?.();
+    }
   }
   const legal = computed(() => state.game ? getLegalIndices(state.game) : []);
   const score = computed(() => state.game ? scores(state.game.board) : { black: 2, white: 2 });
   const myColor = computed<Color>(() => state.room ? state.color : 1);
+  const hostColor = computed<Color>(() => state.room?.hostColor ?? 1);
+  const guestColor = computed<Color>(() => hostColor.value === 1 ? 2 : 1);
+  const isRoomHost = computed(() => !!state.room && state.color === hostColor.value);
   const activeColor = computed<Color>(() => state.game?.mode === 'local' ? state.game.turn : myColor.value);
+  const serverNow = computed(() => state.now - state.serverSkew);
   const peerConnected = computed(() => !state.room || !!state.room.guestId && state.connection === 'connected'
-    && state.now - (state.color === 1 ? state.room.guestSeen : state.room.hostSeen) < PEER_STALE_MS);
+    && serverNow.value - (isRoomHost.value ? state.room.guestSeen : state.room.hostSeen) < 12000);
+  const canChangeColor = computed(() => !!state.room && canChangeRoomColors(state.room));
+  const swapRequest = computed(() => {
+    const by = state.room?.swapBy;
+    return by ? (by === (isRoomHost.value ? 'host' : 'guest') ? 'outgoing' : 'incoming') : null;
+  });
+  const incomingSwap = computed(() => swapRequest.value === 'incoming' && state.room ? `${state.room.code}:${state.room.rev}` : '');
   const canPlay = computed(() => {
     const g = state.game;
-    if (!g || g.over || state.busy || state.locked || state.thinking || state.insightPending || !state.visible) return false;
+    if (state.screen !== 'game' || !g || g.over || state.busy || state.locked || state.thinking || state.insightPending || !state.visible) return false;
     return g.mode === 'local' || g.mode === 'ai' && g.turn === 1 || g.mode === 'room'
       && state.room?.phase === 'playing' && peerConnected.value && g.turn === state.color;
   });
@@ -107,12 +127,18 @@ export function useReversi() {
   const replayBoard = computed(() => state.replay[state.replayAt] ?? []);
   const replayMove = computed(() => activeRecord.value?.history[state.replayAt - 1]);
   const replayScore = computed(() => scores(replayBoard.value));
-  const roomCode = computed(() => state.room?.code ?? '------');
-  const selected = computed(() => SKILLS[state.selectedSkill]);
+  const roomCode = computed(() => state.room?.code ?? (state.creatingRoom ? '······' : '------'));
+  function isSkillUnlocked(key: SkillKey) { return state.unlockedSkills.includes(key); }
+  const skillOptions = computed(() => SKILL_KEYS
+    .map(key => ({ key, ...SKILLS[key], unlocked: isSkillUnlocked(key) }))
+    .sort((first, second) => Number(second.unlocked) - Number(first.unlocked)));
+  const selected = computed(() => state.selectedSkill && isSkillUnlocked(state.selectedSkill) ? SKILLS[state.selectedSkill] : null);
+  const practiceTargets = computed(() => state.practice ? skillPracticeTargets(state.practice) : []);
   function seatProfile(color: Color) {
     const room = state.room;
-    const name = color === 1 ? room?.hostName : room?.guestName;
-    const avatar = color === 1 ? room?.hostAvatar : room?.guestAvatar;
+    const host = color === hostColor.value;
+    const name = host ? room?.hostName : room?.guestName;
+    const avatar = host ? room?.hostAvatar : room?.guestAvatar;
     const mine = color === myColor.value;
     return {
       name: (mine && profile.name.trim()) || name || '',
@@ -121,8 +147,18 @@ export function useReversi() {
   }
   const skillUsed = computed(() => state.selectedSkill === 'charge' ? state.game?.chargeUsed[activeColor.value]
     : state.selectedSkill === 'insight' && state.game?.revealed?.color === activeColor.value);
-  const skillDisabled = computed(() => !canPlay.value || energy.value < selected.value.cost || !!skillUsed.value);
-  const skillLabel = computed(() => state.insightPending ? '洞察中…' : state.armed ? '取消瞄准' : skillUsed.value ? '已使用' : energy.value < selected.value.cost ? '能量不足' : '发动');
+  const skillDisabled = computed(() => {
+    const skill = selected.value;
+    return !skill || state.game?.variant !== 'skills' || !canPlay.value || energy.value < skill.cost || !!skillUsed.value;
+  });
+  const skillLabel = computed(() => {
+    const skill = selected.value;
+    if (!skill) return '未装配';
+    if (state.insightPending) return '洞察中…';
+    if (state.armed) return '取消瞄准';
+    if (skillUsed.value) return '已使用';
+    return energy.value < skill.cost ? '能量不足' : '发动';
+  });
   const boardHint = computed(() => state.game?.revealed?.color === activeColor.value ? state.game.revealed.i : state.hint);
   const turnText = computed(() => {
     const g = state.game;
@@ -137,16 +173,25 @@ export function useReversi() {
     return m ? `${coord(m.i)} · 翻转 ${m.flips.length + m.extra.length} 子${m.skill === 'bomb' ? ' · 十字爆破' : ''}` : '光点处可落子 · 黑棋先行';
   });
   const gameHint = computed(() => state.insightPending ? '正在洞察当前局面，请稍候…' : state.armed === 'bomb' ? '十字已瞄准 · 在任意光点处落子' : state.armed === 'charge' ? '蓄势已备好 · 下一手额外获得 2 点能量' : boardHint.value >= 0 ? '方框标记为建议落点，仍由你决定。' : '先夹住对方，再翻为己方。');
-  const roomStatus = computed(() => state.connection === 'reconnecting' ? '正在重新连接棋桌…' : !state.room?.guestId ? '等待好友加入…'
-    : !peerConnected.value ? '好友暂时离线，等待重连…' : state.color === 1 ? '好友已入座，可以开局。' : '已连接，等待房主开始。');
+  const roomStatus = computed(() => {
+    if (state.creatingRoom) return '正在摆好棋桌…';
+    if (state.connection === 'reconnecting') return '正在重新连接棋桌…';
+    if (!state.room?.guestId) return '等待好友加入…';
+    if (!peerConnected.value) return '好友暂时离线，等待重连…';
+    if (swapRequest.value === 'incoming') return '好友发来了换色请求';
+    if (swapRequest.value === 'outgoing') return '等待好友确认换色…';
+    return isRoomHost.value ? '好友已入座，可以开局。' : '已连接，等待房主开始。';
+  });
   const roomExpiry = computed(() => {
+    if (state.creatingRoom) return '房间号生成后即可分享';
     if (!state.room) return '';
     if (state.room.phase === 'playing') return '对局进行中 · 房间保持开放';
-    const left = state.room.expires - state.now;
+    const left = state.room.expires - serverNow.value;
     return left <= 0 ? '邀请已过期 · 已入座棋友仍可继续' : left < 60000 ? '邀请有效 · 不到 1 分钟' : `邀请有效 · 还剩 ${Math.ceil(left / 60000)} 分钟`;
   });
-  const roomMainLabel = computed(() => state.room && !state.room.guestId && state.room.expires <= state.now ? '重新开一张桌'
-    : state.room?.guestId && state.color === 1 ? state.game?.over ? '再开一局' : '开始这一局' : '邀请微信好友');
+  const roomMainLabel = computed(() => state.creatingRoom ? '正在准备棋桌…' : state.room && !state.room.guestId && state.room.expires <= serverNow.value ? '重新开一张桌'
+    : state.room?.guestId && isRoomHost.value ? state.game?.over ? '再开一局' : '开始这一局' : '邀请微信好友');
+  const roomMainDisabled = computed(() => state.busy || isRoomHost.value && !!state.room?.guestId && (!peerConnected.value || !!swapRequest.value));
   const settings = state.settings;
   const scrollMemory: Partial<Record<Screen, number>> = {};
   const recorded = new Set(savedRecords.map(r => r.id));
@@ -165,10 +210,16 @@ export function useReversi() {
   let pendingRoomRequest: { op: FriendRequest['op'] } | null = null;
   let pendingRoomMove: { gameId: string; at: number; index: number; color: Color; skill: SkillKey | null } | null = null;
   let joinReturnScreen: 'home' | 'modes' = 'home';
+  let skillCenterReturn: Screen = 'home';
   let clock: ReturnType<typeof setInterval> | undefined;
   let disposed = false;
+  let presentedSwap = '';
   const stopEffectsWatch = watch(() => state.settings.effects, enabled => { if (!enabled) clearMotion(); }, { flush: 'sync' });
   const stopMotionWatch = watchReducedMotion(reduced => { if (reduced) clearMotion(); });
+  const stopSwapWatch = watch([incomingSwap, () => state.screen === 'room' && state.visible, () => state.sheetOpen], ([incoming, inRoom, open]) => {
+    if (open && state.sheet === 'swap-colors' && (!inRoom || presentedSwap !== incoming)) closeSheets();
+    else if (inRoom && !open && incoming && incoming !== presentedSwap) reviewSwap();
+  });
 
   function toast(message: string) {
     if (disposed) return;
@@ -233,6 +284,7 @@ export function useReversi() {
     state.nav = navDirection(screen, previous);
     if (screen !== 'game') stopAI();
     state.screen = screen; state.scrollCurrent = restore ? scrollMemory[screen] ?? 0 : 0;
+    if (previous === 'skill-practice') state.practice = null;
     state.scrollTop = state.scrollCurrent + 0.1;
     // #ifndef MP-WEIXIN
     clearTimeout(leaveTimer);
@@ -247,6 +299,7 @@ export function useReversi() {
       if (target) { target.tabIndex = -1; target.focus({ preventScroll: true }); }
       // #endif
     });
+    if (screen === 'join' || (screen === 'modes' && state.mode === 'room')) roomClient.warmup?.();
     if (screen === 'game') scheduleAI();
   }
   function onScroll(top: number) { state.scrollCurrent = top; }
@@ -254,6 +307,7 @@ export function useReversi() {
     // The short-screen review hides its log; opening it is a drill-down, not a replacement.
     state.sheetReturn = sheet === 'log' && state.sheetOpen && state.sheet === 'replay' ? 'replay' : null;
     state.copied = false; state.sheet = sheet; state.sheetOpen = true;
+    if (sheet === 'share-room' || sheet === 'share-result') void ensureShareImageUrl();
   }
   function closeSheet() {
     const back = state.sheetReturn;
@@ -277,7 +331,7 @@ export function useReversi() {
   }
   function homePlay() { if (state.game && !state.game.over) navigate(state.room && state.room.phase !== 'playing' ? 'room' : 'game'); else navigate('modes'); }
   function friends() { if (state.room) navigate(state.room.phase === 'playing' ? 'game' : 'room'); else { state.mode = 'room'; navigate('modes'); } }
-  function selectMode(mode: Mode) { state.mode = mode; }
+  function selectMode(mode: Mode) { state.mode = mode; if (mode === 'room') roomClient.warmup?.(); }
   function selectDifficulty(diff: Difficulty) { state.difficulty = diff; }
   function selectVariant(variant: Variant) { state.variant = variant; }
   function recordGame() {
@@ -302,17 +356,34 @@ export function useReversi() {
     feedback.play(bomb, !human); state.locked = true; clearTimeout(moveTimer);
     moveTimer = setTimeout(() => {
       state.locked = false; state.changed = []; state.effect = null;
-      if (state.game?.over && state.screen === 'game' && !state.record) { closeSheets(); navigate('result'); }
+      if (state.game?.over && (!state.room || state.room.game.over) && state.screen === 'game' && !state.record) { closeSheets(); navigate('result'); }
       else scheduleAI();
     }, state.settings.effects && !reducedMotion() ? 700 : 100);
   }
   function acceptRoom(room: FriendRoom, color?: Color) {
     if (disposed || state.room && room.code === state.room.code && room.rev < state.room.rev) return;
     if (room.phase === 'closed') { clearRoom(); navigate('home'); closeSheets(); toast('房主已收起棋桌，请重新约一局。'); return; }
+    const previousRoom = state.room;
+    const previousColor = state.color;
+    const requestedSwap = swapRequest.value === 'outgoing';
     const previous = state.game;
     const newGame = previous?.id !== room.game.id;
-    state.color = color ?? state.color; state.room = room; state.now = Date.now();
+    const resolvedColor: Color = color ?? (
+      previousRoom && previousRoom.code === room.code
+        ? (previousColor === (previousRoom.hostColor ?? 1) ? (room.hostColor ?? 1) : ((room.hostColor ?? 1) === 1 ? 2 : 1))
+        : state.color
+    );
+    const now = Date.now();
+    const refTime = Math.max(room.updated || 0, room.hostSeen || 0, room.guestSeen || 0);
+    if (refTime > 0 && (color !== undefined || refTime > now - state.serverSkew)) {
+      state.serverSkew = now - refTime;
+    }
+    state.color = resolvedColor; state.room = room; state.now = now;
     state.game = room.game; state.connection = 'connected'; rememberedRoom(room.code);
+    if (state.screen === 'room' && previousRoom?.swapBy && previousRoom.code === room.code && room.phase === 'waiting' && room.guestId === previousRoom.guestId) {
+      if (state.color !== previousColor) toast(`换色成功 · 你执${state.color === 1 ? '黑棋' : '白棋'}`);
+      else if (requestedSwap && !room.swapBy && pendingRoomRequest?.op !== 'swap-dismiss') toast('对方未同意换色，保留当前棋色。');
+    }
     if (newGame) { stopAI(); resetVisuals(); }
     const moved = !!previous && !newGame && room.game.history.length > previous.history.length;
     if (newGame || moved || previous?.revealed?.i !== room.game.revealed?.i) { state.armed = null; state.hint = -1; }
@@ -324,9 +395,17 @@ export function useReversi() {
     }
     if (room.game.over) {
       recordGame();
-      if (state.screen === 'game' && !moved) { closeSheets(); navigate('result'); }
+      if (state.screen === 'game' && !moved && !state.locked) { closeSheets(); navigate('result'); }
     } else if (room.phase === 'playing' && (state.screen === 'room' || newGame && state.screen === 'result' && !state.record)) navigate('game');
     else if (room.phase === 'waiting' && state.screen === 'game') { navigate('room'); toast('好友已离席，棋局暂停。'); }
+  }
+  function rollbackOptimisticMove() {
+    if (!pendingRoomMove || !state.room) return;
+    if (state.game && state.game !== state.room.game) {
+      state.game = state.room.game;
+      resetVisuals();
+      feedback.suspend();
+    }
   }
   function watchRoom() {
     if (!state.room || !state.visible || disposed) return;
@@ -335,10 +414,7 @@ export function useReversi() {
     roomClient.watch(code, (room, color) => { if (current()) acceptRoom(room, color); }, (status, error) => {
       if (!current()) return;
       state.connection = status;
-      if (error && /没有入座|未找到|收起/.test(error)) {
-        clearRoom(); navigate('home');
-        toast('这张棋桌已结束，请重新开一桌。');
-      }
+      if (error && /没有入座|未找到|收起/.test(error)) { clearRoom(); navigate('home'); toast(error); }
     }, profilePayload);
   }
   async function roomRequest(op: FriendRequest['op'], extra: Partial<FriendRequest> = {}) {
@@ -353,9 +429,8 @@ export function useReversi() {
       const response = await roomClient.request(request);
       if (!current()) return null;
       if (!response.ok || !response.room) {
-        // Network/cloud hiccups are ours to absorb: resync quietly and let the
-        // connection indicator do the talking. Only rule-level messages surface.
-        if (!isTransientFailure(response)) toast(response.error ?? '棋桌操作未完成。');
+        if (op === 'move') rollbackOptimisticMove();
+        toast(response.error ?? '棋桌操作未完成。');
         if (state.room) {
           const sync = await roomClient.request({ action: 'friends', op: 'sync', code: state.room.code, ...profilePayload() });
           if (!current() || !sync.ok || !sync.room) return null;
@@ -366,6 +441,7 @@ export function useReversi() {
       if (op !== 'leave') acceptRoom(response.room, response.color);
       return response.room;
     } catch (error) {
+      if (op === 'move') rollbackOptimisticMove();
       if (op !== 'insight') throw error;
       if (current()) toast('洞察连接失败，请重试。');
       return null;
@@ -377,14 +453,27 @@ export function useReversi() {
     }
   }
   function requestRoom() {
+    if (state.creatingRoom) return;
     if (state.room) { navigate(state.room.phase === 'playing' ? 'game' : 'room'); return; }
     if (needsReplacement()) { state.replaceAction = 'room'; openSheet('replace-game'); return; }
     void createRoom();
   }
   async function createRoom() {
+    if (state.busy || state.creatingRoom) return;
     stopAI();
-    const room = await roomRequest('create', { variant: state.variant, ...profilePayload() });
-    if (room) { resetVisuals(); state.record = null; state.returnScreen = null; state.mode = 'room'; navigate('room'); watchRoom(); }
+    state.creatingRoom = true;
+    resetVisuals(); state.record = null; state.returnScreen = null; state.mode = 'room';
+    navigate('room');
+    let room: FriendRoom | null = null;
+    try { room = await roomRequest('create', { variant: state.variant, ...profilePayload() }); }
+    finally { state.creatingRoom = false; }
+    if (room && state.screen !== 'room') {
+      void roomClient.request({ action: 'friends', op: 'leave', code: room.code, rev: room.rev });
+      clearRoom();
+      return;
+    }
+    if (room) { navigate('room'); watchRoom(); }
+    else if (!state.room && state.screen === 'room') navigate('home');
   }
   function returnToRoom() {
     const room = state.room;
@@ -411,24 +500,46 @@ export function useReversi() {
       const response = await roomClient.request({ action: 'friends', op, code, ...profilePayload() });
       if (disposed || id !== roomGeneration) return;
       if (!response.ok || !response.room || !response.color || response.room.phase === 'closed') {
-        const error = response.error ?? '暂未找到这张棋桌。';
-        state.joinError = response.room?.phase === 'closed'
-          ? '房主已收起棋桌'
-          : isTransientFailure(response) ? '暂时没能连上棋桌，请稍后再试。' : error;
+        state.joinError = response.room?.phase === 'closed' ? '房主已收起棋桌' : response.error ?? '暂未找到这张棋桌。';
         return;
       }
       resetVisuals(); state.record = null; state.returnScreen = null;
       acceptRoom(response.room, response.color); state.mode = 'room';
       returnToRoom(); watchRoom();
-      if (response.color === 1) toast('回到你开的这张棋桌。');
-      else if (response.room.phase === 'waiting') toast('已入座 · 你执白，等待房主开局。');
+      if (isRoomHost.value) toast('回到你开的这张棋桌。');
+      else if (response.room.phase === 'waiting') toast('已入座，等待房主开局。');
     } finally { if (id === roomGeneration) state.busy = false; }
   }
-  async function startRoom() { const r = await roomRequest(state.game?.over ? 'rematch' : 'start'); if (r) navigate('game'); }
+  async function setRoomColor(color: Color) {
+    if (!canChangeColor.value || !isRoomHost.value || state.room?.guestId || myColor.value === color) return;
+    await roomRequest('set-color', { hostColor: color });
+  }
+  async function requestSwap() {
+    if (!canChangeColor.value || !state.room?.guestId || !peerConnected.value || swapRequest.value) return;
+    await roomRequest('swap-request');
+  }
+  async function withdrawSwap() {
+    if (swapRequest.value === 'outgoing') await roomRequest('swap-dismiss');
+  }
+  function reviewSwap() {
+    if (!incomingSwap.value) return;
+    presentedSwap = incomingSwap.value;
+    state.swapTarget = myColor.value === 1 ? 2 : 1;
+    openSheet('swap-colors');
+  }
+  async function respondToSwap(accept: boolean) {
+    if (!state.sheetOpen || state.sheet !== 'swap-colors' || !incomingSwap.value || incomingSwap.value !== presentedSwap) return;
+    await roomRequest(accept ? 'swap-accept' : 'swap-dismiss');
+  }
+  async function startRoom() {
+    if (!isRoomHost.value || swapRequest.value) return;
+    const room = await roomRequest(state.game?.over ? 'rematch' : 'start');
+    if (room) navigate('game');
+  }
   async function roomMain() {
-    if (!state.room || state.busy) return;
-    if (!state.room.guestId && state.room.expires <= state.now) { if (await leaveRoom(false)) await createRoom(); }
-    else if (state.color === 1 && state.room.guestId) await startRoom();
+    if (!state.room || roomMainDisabled.value) return;
+    if (!state.room.guestId && state.room.expires <= serverNow.value) { if (await leaveRoom(false)) await createRoom(); }
+    else if (isRoomHost.value && state.room.guestId) await startRoom();
     else openSheet('share-room');
   }
   function commitLocal(index: number, skill: SkillKey | null, human = false) {
@@ -443,20 +554,25 @@ export function useReversi() {
   }
   async function sendMove(index: number) {
     if (!canPlay.value || !state.game || disposed) return;
-    if (state.game.mode !== 'room') { commitLocal(index, state.armed, true); return; }
-    const game = state.game, skill = state.armed;
+    const skill = state.armed && isSkillUnlocked(state.armed) ? state.armed : null;
+    if (state.game.mode !== 'room') { commitLocal(index, skill, true); return; }
+    const game = state.game;
     const legalMove = playMove(game, index, state.color, skill);
     if (!legalMove.ok) { if (legalMove.error) toast(legalMove.error); return; }
-    // Identify this attempt across request/watch races; only its normal echo skips 12ms.
+    // Apply the deterministic move immediately so stone placement never blocks on cloud RTT;
+    // roomRequest rolls back to state.room.game if the authoritative commit fails.
     const attempt = { gameId: game.id, at: game.history.length, index, color: state.color, skill };
     pendingRoomMove = attempt; feedback.tap();
+    state.game = legalMove.game; state.armed = null; state.hint = -1;
+    playFeedback(index, skill === 'bomb', game.board, true);
+    if (legalMove.skipped) toast(`${legalMove.skipped === 1 ? '黑棋' : '白棋'}无处落子，自动让手`);
     try { await roomRequest('move', { index, skill }); }
     finally { if (pendingRoomMove === attempt) pendingRoomMove = null; }
   }
   async function useSkill() {
-    if (skillDisabled.value || !state.game || state.game.variant !== 'skills') return;
-    tapControl('use-skill');
     const key = state.selectedSkill;
+    if (!key || !state.game || skillDisabled.value) return;
+    tapControl('use-skill');
     if (key === 'insight') {
       if (state.insightPending || !state.game) return;
       const game = state.game;
@@ -492,7 +608,7 @@ export function useReversi() {
       const index = chooseMove(state.game); state.thinking = false;
       if (index < 0) return;
       let skill: SkillKey | null = null;
-      if (state.game.variant === 'skills' && state.game.energies[2] >= 3) {
+      if (state.game.variant === 'skills' && isSkillUnlocked('bomb') && state.game.energies[2] >= SKILLS.bomb.cost) {
         const basic = playMove(state.game, index, 2);
         const bomb = playMove(state.game, index, 2, 'bomb');
         if (basic.ok && bomb.ok && scores(bomb.game.board).white > scores(basic.game.board).white) skill = 'bomb';
@@ -508,6 +624,10 @@ export function useReversi() {
   async function resign() {
     if (!state.game || state.game.over || state.busy) return;
     stopAI();
+    if (state.game.mode !== 'room' && !state.game.history.length) {
+      resetVisuals(); state.game = null; pauseHome();
+      return;
+    }
     if (state.game.mode === 'room') { const r = await roomRequest('resign'); if (!r) return; }
     else state.game = resignGame(state.game, activeColor.value);
     resetVisuals(); recordGame(); closeSheets(); navigate('result');
@@ -515,7 +635,10 @@ export function useReversi() {
   function openRecord(record: MatchRecord, from: Screen = 'records') { state.record = record; state.returnScreen = from; navigate('result'); }
   function recordLabel(r: MatchRecord) { return r.mode === 'local' ? r.winner === 0 ? '和' : r.winner === 1 ? '黑胜' : '白胜' : r.winner === 0 ? '和' : r.winner === r.myColor ? '胜' : '负'; }
   function recordMode(r: MatchRecord) { return `${r.mode === 'ai' ? '独自练习 · ' + DIFFICULTIES[r.diff] : r.mode === 'room' ? '好友棋桌' : '同屏切磋'} / ${r.variant === 'skills' ? '趣味技能' : '经典黑白'}`; }
-  function resultTitle(r: MatchRecord) { return r.mode === 'local' && r.winner ? `${r.winner === 1 ? '黑棋' : '白棋'}，漂亮的一局。` : !r.winner ? '棋逢对手，握手言和。' : r.winner === r.myColor ? '好一场翻盘。' : '胜负之外，再会一局。'; }
+  function resultTitle(r: MatchRecord) {
+    if (r.reason === 'resign' && r.winner) return `${r.winner === 1 ? '白棋' : '黑棋'}认输，${r.winner === 1 ? '黑棋' : '白棋'}获胜。`;
+    return r.mode === 'local' && r.winner ? `${r.winner === 1 ? '黑棋' : '白棋'}，漂亮的一局。` : !r.winner ? '棋逢对手，握手言和。' : r.winner === r.myColor ? '好一场翻盘。' : '胜负之外，再会一局。';
+  }
   function reasonLabel(r: MatchRecord) { return r.reason === 'resign' ? '认输结束' : r.reason === 'disconnect' ? '掉线判定' : '正常终局'; }
   function replayOpen() {
     const record = activeRecord.value; if (!record) return;
@@ -532,6 +655,17 @@ export function useReversi() {
   function back() {
     if (state.sheetOpen) { closeSheet(); return; }
     if (state.screen === 'home') return;
+    if (state.screen === 'skill-practice') { navigate('skill-center', true); return; }
+    if (state.screen === 'skill-center') {
+      let target = skillCenterReturn;
+      if (target === 'game') {
+        if (!state.game) target = 'home';
+        else if (state.room?.phase === 'waiting') target = 'room';
+        else if (state.game.over) target = 'result';
+      }
+      navigate(target, true);
+      return;
+    }
     if (state.screen === 'result' && state.returnScreen) { const target = state.returnScreen; state.record = null; state.returnScreen = null; navigate(target, true); return; }
     if (state.screen === 'join') { navigate(joinReturnScreen); return; }
     confirmHome();
@@ -539,11 +673,21 @@ export function useReversi() {
   function pauseHome() { closeSheets(); state.record = null; state.returnScreen = null; navigate('home'); }
   function clearRoom() {
     roomGeneration++; pendingRoomMove = null;
-    roomClient.stop(); stopAI(); resetVisuals(); state.busy = false;
+    roomClient.stop(); stopAI(); resetVisuals(); state.busy = false; state.serverSkew = 0;
     state.room = null; state.game = null; state.record = null; state.returnScreen = null; rememberedRoom(null);
   }
   async function leaveRoom(home = true): Promise<boolean> {
-    if (state.room) { const left = await roomRequest('leave'); if (!left) return false; }
+    if (!state.room) { clearRoom(); closeSheets(); if (home) navigate('home'); return true; }
+    const returnScreen = state.screen === 'game' ? 'game' : 'room';
+    // Move first so the room action never waits on the cloud round trip.
+    if (home) { closeSheets(); navigate('home'); }
+    const left = await roomRequest('leave');
+    if (!left) {
+      if (home && state.room && state.screen === 'home') {
+        navigate(returnScreen === 'game' && state.room.phase === 'playing' ? 'game' : 'room');
+      }
+      return false;
+    }
     clearRoom(); closeSheets(); if (home) navigate('home'); return true;
   }
   async function confirmReplace() {
@@ -564,7 +708,7 @@ export function useReversi() {
   }
   async function again() {
     const record = activeRecord.value; if (!record) return;
-    if (state.room && !state.record) { if (state.color === 1) await startRoom(); return; }
+    if (state.room && !state.record) { if (isRoomHost.value) await startRoom(); return; }
     if (record.mode === 'room') { state.mode = 'room'; state.record = null; state.returnScreen = null; navigate('modes'); return; }
     if (state.room) { state.replaceAction = 'start'; state.mode = record.mode; state.difficulty = record.diff; state.variant = record.variant; openSheet('replace-game'); return; }
     state.difficulty = record.diff; state.variant = record.variant; start(record.mode, record.chapter ?? null);
@@ -581,12 +725,63 @@ export function useReversi() {
       : state.room ? `来翻盘棋，和我下一局。\n房间号：${state.room.code}\n${roomLink(state.room.code)}` : '';
     if (!text) return;
     state.copied = await copyText(text);
-    if (state.copied) toast(result ? '本局回顾已复制，未发送到微信。' : '邀请文案已复制，未发送到微信。');
-    else { state.manualText = text; openSheet('copy-manually'); }
+    if (!state.copied) { state.manualText = text; openSheet('copy-manually'); }
+    else if (result) toast('本局回顾已复制，未发送到微信。');
   }
   function share(result = false) { openSheet(result ? 'share-result' : 'share-room'); }
-  function selectSkill(key: SkillKey) { tapControl(`skill-${key}`); state.skillDetail = key; openSheet('skill-detail'); }
-  function equipSkill(key = state.skillDetail) { tapControl('equip'); cancelInsight(); state.selectedSkill = key; state.armed = null; closeSheet(); toast(`已装配${SKILLS[key].name}，点击「发动」使用。`); }
+  function openSkillCenter() {
+    if (state.screen === 'skill-center' || state.screen === 'skill-practice') return;
+    skillCenterReturn = state.screen;
+    closeSheets();
+    navigate('skill-center');
+  }
+  function startSkillPractice(key: SkillKey) {
+    if (state.screen !== 'skill-center') return;
+    state.practice = createSkillPractice(key);
+    navigate('skill-practice');
+  }
+  function activatePracticeSkill() {
+    const practice = state.practice;
+    if (state.screen !== 'skill-practice' || practice?.step !== 'activate') return;
+    if (practice.key === 'insight') {
+      const result = applyInsight(practice.game, practice.game.turn);
+      if (!result.ok) { if (result.error) toast(result.error); return; }
+      practice.game = result.game;
+    }
+    practice.step = 'place';
+  }
+  function saveSkillProgress() {
+    return write(SKILL_PROGRESS_KEY, { unlocked: state.unlockedSkills, equipped: state.selectedSkill });
+  }
+  function playPracticeMove(index: number) {
+    const practice = state.practice;
+    if (state.screen !== 'skill-practice' || !practice || !practiceTargets.value.includes(index)) return;
+    const skill = practice.key === 'insight' ? null : practice.key;
+    const result = playMove(practice.game, index, practice.game.turn, skill);
+    if (!result.ok) { if (result.error) toast(result.error); return; }
+    practice.game = result.game;
+    practice.step = 'complete';
+    if (isSkillUnlocked(practice.key)) return;
+    state.unlockedSkills.push(practice.key);
+    if (!saveSkillProgress()) toast('技能已解锁，暂时无法保存到本机。');
+  }
+  function selectSkill(key: SkillKey) {
+    if (!isSkillUnlocked(key)) return;
+    tapControl(`skill-${key}`);
+    state.skillDetail = key;
+    openSheet('skill-detail');
+  }
+  function equipSkill(key = state.skillDetail) {
+    if (!isSkillUnlocked(key)) return;
+    tapControl('equip');
+    cancelInsight();
+    state.selectedSkill = key;
+    state.armed = null;
+    closeSheets();
+    if (state.screen === 'skill-practice') navigate('skill-center', true);
+    if (saveSkillProgress()) toast(`已装配${SKILLS[key].name}。`);
+    else toast(`已装配${SKILLS[key].name}，暂时无法保存到本机。`);
+  }
   function setJoinCode(value: string) { if (state.busy) return; state.joinCode = value.replace(/\D/g, '').slice(0, 6); state.joinError = ''; }
   function roomKey(value: string) { setJoinCode(value === 'clear' ? '' : value === 'delete' ? state.joinCode.slice(0, -1) : state.joinCode + value); }
   async function pasteJoinCode() {
@@ -624,29 +819,74 @@ export function useReversi() {
     navigate('join');
     await joinRoom();
   }
-  function shareMessage() {
-    const inviting = !!state.room && (state.screen === 'room' || state.sheetOpen && state.sheet === 'share-room');
+  function shareContext() {
+    const inviting = !!state.room && (
+      state.screen === 'room'
+      || (state.sheetOpen && state.sheet === 'share-room')
+      || (state.room.phase === 'waiting' && !state.room.guestId)
+    );
     const r = activeRecord.value;
+    const sharingResult = !inviting && !!r && (
+      state.screen === 'result'
+      || (state.sheetOpen && state.sheet === 'share-result')
+    );
+    return { inviting, record: sharingResult ? r : null };
+  }
+  function shareMessage() {
+    const { inviting, record } = shareContext();
+    const title = inviting
+      ? `来翻盘棋，和我下一局 · 房间 ${state.room!.code}`
+      : record
+        ? `翻盘棋 · 黑 ${record.black} : ${record.white} 白，下次再会。`
+        : '黑白之间，总有一手新可能。';
+    const path = `/pages/index/index${inviting ? '?roomId=' + state.room!.code : ''}`;
+    const imageUrl = getShareImageUrl();
+    // #ifdef MP-WEIXIN
+    if (!imageUrl.startsWith('https://') && canResolveShareImage()) {
+      return {
+        title,
+        path,
+        imageUrl,
+        promise: new Promise<{ title: string; path: string; imageUrl: string }>(resolve => {
+          const timer = setTimeout(() => resolve({ title, path, imageUrl }), 2200);
+          void ensureShareImageUrl().then(resolved => {
+            clearTimeout(timer);
+            resolve({ title, path, imageUrl: resolved || imageUrl });
+          });
+        }),
+      };
+    }
+    // #endif
+    return { title, path, imageUrl };
+  }
+  function shareTimeline() {
+    const { inviting, record } = shareContext();
     return {
-      title: inviting ? `来翻盘棋，和我下一局 · 房间 ${state.room!.code}` : r ? `翻盘棋 · 黑 ${r.black} : ${r.white} 白，下次再会。` : '黑白之间，总有一手新可能。',
-      path: `/pages/index/index${inviting ? '?roomId=' + state.room!.code : ''}`,
-      imageUrl: '/static/reversi-table.jpg',
+      title: inviting
+        ? `来翻盘棋，和我下一局 · 房间 ${state.room!.code}`
+        : record
+          ? `翻盘棋 · 黑 ${record.black} : ${record.white} 白，下次再会。`
+          : '翻盘棋 · 黑白之间，总有一手新可能。',
+      query: inviting ? `roomId=${state.room!.code}` : '',
+      imageUrl: getShareImageUrl(),
     };
   }
   function dispose() {
-    disposed = true; hide(); cancelInsight(); clearTap(); stopEffectsWatch(); stopMotionWatch();
+    disposed = true; hide(); cancelInsight(); clearTap(); stopEffectsWatch(); stopMotionWatch(); stopSwapWatch();
     clearTimeout(moveTimer); clearTimeout(toastTimer); clearTimeout(soundTimer); clearTimeout(leaveTimer); feedback.destroy();
   }
   return {
     state, settings, isTabScreen, legal, score, myColor, activeColor, canPlay, energy, activeRecord, replayBoard, replayMove, replayScore, roomCode,
-    peerConnected, selected, skillUsed, skillDisabled, skillLabel, boardHint, turnText, moveFeedback, gameHint, roomStatus, roomExpiry, roomMainLabel,
+    peerConnected, selected, skillUsed, skillDisabled, skillLabel, boardHint, turnText, moveFeedback, gameHint, roomStatus, roomExpiry, roomMainLabel, roomMainDisabled,
     SKILLS, DIFFICULTIES, CHAPTERS, coord, dateLabel, roomLink, openPeer, reducedMotion, TITLES, SHEET_TITLES,
     navigate, tapControl, tapTab, more, menuHome, requestExit, minimize, onScroll, openSheet, closeSheet, start, startMode, homePlay, friends, selectMode, selectDifficulty, selectVariant,
     requestRoom, createRoom, joinRoom, startRoom, roomMain, sendMove, useSkill, undo, resign, recordGame, openRecord,
     recordLabel, recordMode, resultTitle, reasonLabel, replayOpen, replaySet, replayKey, scheduleAI, stopAI, back, pauseHome,
     leaveRoom, confirmReplace, chapter, again, toggleSetting, setVolume, copyInvite, share, selectSkill, equipSkill,
-    profile, localAvatar, avatarLocalOnly, setProfile, seatProfile,
-    setJoinCode, roomKey, pasteJoinCode, setScreen, toast, hide, show, load, shareMessage, dispose,
+    skillOptions, practiceTargets, openSkillCenter, startSkillPractice, activatePracticeSkill, playPracticeMove,
+    profile, localAvatar, avatarLocalOnly, setProfile, seatProfile, hostColor, guestColor, isRoomHost, canChangeColor, swapRequest,
+    setRoomColor, requestSwap, withdrawSwap, reviewSwap, respondToSwap,
+    setJoinCode, roomKey, pasteJoinCode, setScreen, toast, hide, show, load, prepareShareImage: ensureShareImageUrl, shareMessage, shareTimeline, dispose,
   };
 }
 export type ReversiViewModel = ReturnType<typeof useReversi>;

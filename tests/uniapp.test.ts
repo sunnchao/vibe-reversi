@@ -25,7 +25,7 @@ import {
   MemoryFriendRoomStore,
   dispatchFriends,
 } from '../src/friends/rooms';
-import type { FriendRoom } from '../src/friends/rooms';
+import type { FriendRequest, FriendRoom } from '../src/friends/rooms';
 
 const request = (op: string, code?: string, rev?: number, extra: Record<string, unknown> = {}) => ({
   action: 'friends', op, ...(code ? { code } : {}), ...(rev !== undefined ? { rev } : {}), ...extra,
@@ -280,7 +280,7 @@ describe('OpenDesign pure friend game', () => {
 describe('uniapp insight pending state', () => {
   const models: ReversiViewModel[] = [];
   function model() {
-    const vm = useReversi(); models.push(vm); vm.start('local'); vm.state.selectedSkill = 'insight'; return vm;
+    const vm = useReversi(); models.push(vm); vm.start('local'); return vm;
   }
   function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -299,7 +299,11 @@ describe('uniapp insight pending state', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.stubGlobal('document', { querySelector: () => null });
-    vi.stubGlobal('uni', { getStorageSync: () => '', setStorageSync: vi.fn() });
+    vi.stubGlobal('localStorage', { getItem: () => null });
+    vi.stubGlobal('uni', {
+      getStorageSync: (key: string) => key === 'fanpan.skill-progress' ? { unlocked: ['insight', 'bomb'], equipped: 'insight' } : '',
+      setStorageSync: vi.fn(),
+    });
     vi.spyOn(FriendRoomClient.prototype, 'watch').mockImplementation(() => {});
     vi.spyOn(FriendRoomClient.prototype, 'stop').mockImplementation(() => {});
   });
@@ -459,6 +463,75 @@ describe('authoritative friend rooms', () => {
     }), 'guest', 1_000_300);
     expect(guestProfile.room).toMatchObject({ guestName: '小白', guestAvatar: 'https://example.test/guest.png' });
     expect(guestProfile.room?.hostName).toBe('阿黑');
+  });
+
+  it('keeps a white host in charge and gives the black guest the first move', async () => {
+    const store = new MemoryFriendRoomStore();
+    const legacy = await createdRoom(store);
+    delete legacy.hostColor;
+    await store.set(legacy);
+    const send = (op: FriendRequest['op'], actor: string, rev?: number, extra?: Record<string, unknown>) =>
+      dispatchFriends(store, request(op, legacy.code, rev, extra), actor, legacy.created + 100);
+    expect((await send('sync', 'host')).color).toBe(1);
+    expect((await send('set-color', 'host', legacy.rev, { hostColor: 3 })).ok).toBe(false);
+    const whiteHost = await send('set-color', 'host', legacy.rev, { hostColor: 2 });
+    expect(whiteHost).toMatchObject({ ok: true, color: 2, room: { hostId: 'host', hostColor: 2, guestId: null } });
+    expect(await send('join', 'host')).toMatchObject({ color: 2, room: { guestId: null } });
+    const joined = await send('join', 'guest');
+    expect(joined).toMatchObject({ color: 1, room: { guestId: 'guest' } });
+    expect((await send('set-color', 'host', joined.room!.rev, { hostColor: 1 })).ok).toBe(false);
+    expect((await send('start', 'guest', joined.room!.rev)).error).toContain('房主');
+    const started = await send('start', 'host', joined.room!.rev);
+    expect(started).toMatchObject({ color: 2, room: { phase: 'playing', game: { turn: 1 } } });
+    expect((await send('swap-request', 'guest', started.room!.rev)).error).toContain('开局前');
+    expect((await send('move', 'host', started.room!.rev, { index: 19 })).error).toContain('轮到');
+    const moved = await send('move', 'guest', started.room!.rev, { index: 19 });
+    expect(moved).toMatchObject({ ok: true, room: { game: { turn: 2 } } });
+    const disconnected = await dispatchFriends(store, request('sync', legacy.code), 'host', moved.room!.updated + DISCONNECT_MS);
+    expect(disconnected.room?.game).toMatchObject({ winner: 2, reason: 'disconnect' });
+    expect(await send('leave', 'host', disconnected.room!.rev)).toMatchObject({ color: 2, room: { phase: 'closed' } });
+  });
+
+  it.each(['host', 'guest'] as const)('only swaps a %s request after the other seat confirms the current revision', async requester => {
+    const store = new MemoryFriendRoomStore();
+    const room = await createdRoom(store);
+    const receiver = requester === 'host' ? 'guest' : 'host';
+    const send = (op: FriendRequest['op'], actor: string, rev?: number) =>
+      dispatchFriends(store, request(op, room.code, rev), actor, room.created + 100);
+    const joined = await send('join', 'guest');
+    const pending = await send('swap-request', requester, joined.room!.rev);
+    expect(pending).toMatchObject({ room: { swapBy: requester, hostColor: 1 } });
+    expect((await send('swap-accept', requester, pending.room!.rev)).error).toContain('对方确认');
+    expect((await send('swap-accept', 'stranger', pending.room!.rev)).ok).toBe(false);
+    expect((await send('start', 'host', pending.room!.rev)).error).toContain('换色请求');
+    const declined = await send('swap-dismiss', receiver, pending.room!.rev);
+    expect(declined.room).toMatchObject({ hostColor: 1 });
+    expect(declined.room?.swapBy).toBeUndefined();
+    const next = await send('swap-request', requester, declined.room!.rev);
+    expect((await send('swap-accept', receiver, pending.room!.rev)).error).toContain('更新');
+    const swapped = await send('swap-accept', receiver, next.room!.rev);
+    expect(swapped).toMatchObject({ ok: true, room: { hostId: 'host', guestId: 'guest', hostColor: 2 } });
+    expect(swapped.room?.swapBy).toBeUndefined();
+    expect((await send('sync', 'host')).color).toBe(2);
+    expect((await send('sync', 'guest')).color).toBe(1);
+  });
+
+  it('invalidates a pending swap when a guest leaves and disallows swaps in a paused game', async () => {
+    const store = new MemoryFriendRoomStore();
+    const room = await createdRoom(store);
+    const send = (op: FriendRequest['op'], actor: string, rev?: number) =>
+      dispatchFriends(store, request(op, room.code, rev), actor, room.created + 100);
+    const joined = await send('join', 'guest');
+    const pending = await send('swap-request', 'guest', joined.room!.rev);
+    const left = await send('leave', 'guest', pending.room!.rev);
+    expect(left.room?.swapBy).toBeUndefined();
+    const replacement = await send('join', 'replacement');
+    expect((await send('swap-accept', 'host', replacement.room!.rev)).error).toContain('失效');
+    const started = await send('start', 'host', replacement.room!.rev);
+    const paused = await send('leave', 'replacement', started.room!.rev);
+    expect(paused.room).toMatchObject({ phase: 'waiting', game: { history: [] } });
+    const returned = await send('join', 'replacement');
+    expect((await send('swap-request', 'replacement', returned.room!.rev)).error).toContain('开局前');
   });
 
   it('clears the departing guest profile and ignores local avatar paths on the next join', async () => {

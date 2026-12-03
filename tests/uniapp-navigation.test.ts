@@ -5,22 +5,19 @@ import { transformSync } from 'esbuild';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextTick } from 'vue';
 import { getLegalIndices, makeGame, playMove, recordFromGame, resignGame } from '../src/friends/game';
+import type { SkillKey } from '../src/friends/game';
 import type { FriendResponse, FriendRoom } from '../src/friends/rooms';
-import { createFeedback, DEFAULT_PREFERENCES, exitApplication, extractRoomCode, loadPreferences } from '../uniapp/lib/platform';
-import { useReversi, PEER_STALE_MS, type ReversiViewModel } from '../uniapp/lib/use-reversi';
+import { APP_VERSION, APP_VERSION_CODE, createFeedback, DEFAULT_PREFERENCES, exitApplication, extractRoomCode, loadPreferences } from '../uniapp/lib/platform';
+import { useReversi, type ReversiViewModel } from '../uniapp/lib/use-reversi';
 
 const roomClient = vi.hoisted(() => ({ request: vi.fn(), watch: vi.fn(), stop: vi.fn() }));
-vi.mock('../uniapp/lib/room-client', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../uniapp/lib/room-client')>();
-  return {
-    ...actual,
-    FriendRoomClient: class {
-      request = roomClient.request;
-      watch = roomClient.watch;
-      stop = roomClient.stop;
-    },
-  };
-});
+vi.mock('../uniapp/lib/room-client', () => ({
+  FriendRoomClient: class {
+    request = roomClient.request;
+    watch = roomClient.watch;
+    stop = roomClient.stop;
+  },
+}));
 
 const models: ReversiViewModel[] = [];
 const feedbacks: ReturnType<typeof createFeedback>[] = [];
@@ -34,6 +31,9 @@ let media: { matches: boolean; addEventListener: (name: string, listener: Motion
 let motionListeners: Set<MotionListener>;
 
 function model() { const vm = useReversi(); models.push(vm); return vm; }
+function learnSkills(unlocked: SkillKey[], equipped: SkillKey | null = null) {
+  storage.set('fanpan.skill-progress', { unlocked, equipped });
+}
 function localStorageMock() {
   const values = new Map<string, string>();
   return { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value), removeItem: (key: string) => values.delete(key) };
@@ -97,7 +97,76 @@ afterEach(async () => {
   vi.useRealTimers(); vi.unstubAllGlobals();
 });
 
+describe('uni-app skill practice and equipment', () => {
+  it('blocks unlearned skills in a live friend match', async () => {
+    const vm = model();
+    const { room } = seatedRoom(vm);
+    expect(vm.skillOptions.value.every(skill => !skill.unlocked)).toBe(true);
+    vm.selectSkill('bomb');
+    vm.equipSkill('bomb');
+    await vm.useSkill();
+    expect(vm.state).toMatchObject({ selectedSkill: null, sheetOpen: false, armed: null });
+    expect(vm.skillDisabled.value).toBe(true);
+    expect(roomClient.request).not.toHaveBeenCalled();
+
+    vm.state.armed = 'bomb';
+    const moved = playMove(room.game, 19, 1).game;
+    roomClient.request.mockResolvedValueOnce({ ok: true, room: { ...room, rev: 2, game: moved }, color: 1 });
+    await vm.sendMove(19);
+    expect(roomClient.request).toHaveBeenCalledWith(expect.objectContaining({ op: 'move', index: 19, skill: null }));
+    expect(vm.state.game?.energies[1]).toBe(4);
+  });
+
+  it.each(['bomb', 'insight', 'charge'] as const)('learns %s only after using it correctly and saves the loadout', key => {
+    const vm = model();
+    vm.start('local');
+    const match = vm.state.game;
+    vm.openSheet('skills');
+    vm.openSkillCenter();
+    vm.startSkillPractice(key);
+    vm.equipSkill(key);
+    vm.playPracticeMove(26);
+    expect(vm.state.unlockedSkills).toEqual([]);
+    expect(vm.state.selectedSkill).toBeNull();
+    expect(vm.state.practice?.step).toBe('activate');
+
+    vm.activatePracticeSkill();
+    vm.playPracticeMove(0);
+    expect(vm.state.practice?.step).toBe('place');
+    expect(vm.state.unlockedSkills).toEqual([]);
+    expect(model().state.unlockedSkills).toEqual([]);
+
+    const [target] = vm.practiceTargets.value;
+    expect(target).toBeDefined();
+    vm.playPracticeMove(target);
+    expect(vm.state.practice?.game.skillsUsed[1]).toBe(1);
+    expect(vm.state.practice?.step).toBe('complete');
+    expect(vm.state.unlockedSkills).toEqual([key]);
+    expect(vm.skillOptions.value.map(skill => skill.key)[0]).toBe(key);
+    expect(vm.skillOptions.value.slice(1).every(skill => !skill.unlocked)).toBe(true);
+    expect(vm.state.selectedSkill).toBeNull();
+
+    vm.equipSkill(key);
+    expect(vm.state.screen).toBe('skill-center');
+    const reloaded = model();
+    expect(reloaded.state).toMatchObject({ unlockedSkills: [key], selectedSkill: key });
+    vm.back();
+    expect(vm.state.screen).toBe('game');
+    expect(vm.state.game).toBe(match);
+    expect(vm.state.game?.history).toHaveLength(0);
+    expect(vm.state.records).toHaveLength(0);
+    expect(vm.skillDisabled.value).toBe(false);
+  });
+});
+
 describe('uni-app navigation and confirmations', () => {
+  it('exposes the manifest release version to the settings sheet', () => {
+    const manifest = JSON.parse(readFileSync('uniapp/manifest.json', 'utf8')) as { versionName: string; versionCode: string };
+    expect(APP_VERSION).toBe(manifest.versionName);
+    expect(APP_VERSION_CODE).toBe(manifest.versionCode);
+    expect(APP_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+  });
+
   it('starts on a tab root and leaves home unchanged on Back', async () => {
     const vm = model();
     expect(vm.isTabScreen.value).toBe(true);
@@ -165,6 +234,24 @@ describe('uni-app navigation and confirmations', () => {
     expect(vm.state).toMatchObject({ screen: 'chapters', record: null, returnScreen: null });
   });
 
+  it.each(['local', 'ai'] as const)('ends an unplayed %s game without recording a result', async mode => {
+    const vm = model(); vm.start(mode);
+    vm.openSheet('resign');
+    await vm.resign();
+    expect(vm.state).toMatchObject({ screen: 'home', game: null, sheetOpen: false, records: [], totals: { games: 0 } });
+    vm.homePlay(); expect(vm.state.screen).toBe('modes');
+  });
+
+  it('records a played resignation and names the winner even if they have fewer stones', async () => {
+    const vm = model(); vm.start('ai');
+    await vm.sendMove(19);
+    await vm.resign();
+    expect(vm.state).toMatchObject({ screen: 'result', totals: { games: 1 } });
+    const record = vm.state.records[0];
+    expect(record).toMatchObject({ reason: 'resign', winner: 2, black: 4, white: 1 });
+    expect(vm.resultTitle(record)).toBe('黑棋认输，白棋获胜。');
+  });
+
   it('makes Back and menu Home confirm an unfinished game without losing the game', async () => {
     const vm = model(); vm.start('local'); await vm.sendMove(19);
     const game = vm.state.game;
@@ -176,18 +263,60 @@ describe('uni-app navigation and confirmations', () => {
     vm.homePlay(); expect(vm.state.screen).toBe('game'); expect(vm.state.game).toBe(game);
   });
 
-  it('confirms room leave and stays seated if the server rejects it', async () => {
+  it('returns home immediately when leaving and returns to the seat only if the server rejects it', async () => {
     const vm = model(); const { room } = seatedRoom(vm, 'waiting');
     vm.more(); vm.menuHome();
     expect(vm.state).toMatchObject({ screen: 'room', sheet: 'leave', sheetOpen: true });
     expect(roomClient.request).not.toHaveBeenCalled();
     vm.closeSheet(); vm.back(); expect(vm.state.sheet).toBe('leave');
     roomClient.request.mockResolvedValueOnce({ ok: false, error: '暂时无法离席' }).mockResolvedValueOnce({ ok: true, room });
-    expect(await vm.leaveRoom()).toBe(false);
-    expect(vm.state.room?.code).toBe(room.code); expect(vm.state.sheetOpen).toBe(true);
+    const rejected = vm.leaveRoom();
+    expect(vm.state).toMatchObject({ screen: 'home', sheetOpen: false });
+    expect(await rejected).toBe(false);
+    expect(vm.state).toMatchObject({ screen: 'room', sheetOpen: false });
+    expect(vm.state.room?.code).toBe(room.code);
     roomClient.request.mockResolvedValueOnce({ ok: true, room: { ...room, phase: 'closed', rev: 2 } });
     expect(await vm.leaveRoom()).toBe(true);
     expect(vm.state).toMatchObject({ room: null, game: null, screen: 'home', nav: 'pop', sheetOpen: false });
+  });
+
+  it('opens the room screen before a slow create request finishes', async () => {
+    const vm = model();
+    const pending = deferred<FriendResponse>();
+    const room = { ...inviteRoom('waiting'), hostId: 'host', guestId: null };
+    roomClient.request.mockReturnValueOnce(pending.promise);
+    vm.requestRoom();
+    expect(vm.state).toMatchObject({ screen: 'room', creatingRoom: true, busy: true, room: null });
+    expect(vm.roomCode.value).toBe('······');
+    expect(vm.roomStatus.value).toContain('正在摆好棋桌');
+    pending.resolve({ ok: true, room, color: 1 });
+    await vi.advanceTimersByTimeAsync(0); await nextTick();
+    expect(vm.state).toMatchObject({ screen: 'room', creatingRoom: false, busy: false });
+    expect(vm.state.room?.code).toBe(room.code);
+  });
+
+  it('returns home when a create request fails without leaving the loading room screen stuck', async () => {
+    const vm = model();
+    roomClient.request.mockResolvedValueOnce({ ok: false, error: '暂时无法开桌' });
+    vm.requestRoom();
+    expect(vm.state).toMatchObject({ screen: 'room', creatingRoom: true });
+    await vi.advanceTimersByTimeAsync(0); await nextTick();
+    expect(vm.state).toMatchObject({ screen: 'home', creatingRoom: false, room: null, busy: false });
+    expect(vm.state.toast).toBe('暂时无法开桌');
+  });
+
+  it('does not reopen a room created after the player backed out of the loading screen', async () => {
+    const vm = model();
+    const pending = deferred<FriendResponse>();
+    const room = { ...inviteRoom('waiting'), hostId: 'host', guestId: null };
+    roomClient.request.mockReturnValueOnce(pending.promise);
+    vm.requestRoom();
+    vm.back();
+    expect(vm.state).toMatchObject({ screen: 'home', creatingRoom: true });
+    pending.resolve({ ok: true, room, color: 1 });
+    await vi.advanceTimersByTimeAsync(0); await nextTick();
+    expect(vm.state).toMatchObject({ screen: 'home', creatingRoom: false, room: null });
+    expect(roomClient.request).toHaveBeenLastCalledWith({ action: 'friends', op: 'leave', code: room.code, rev: room.rev });
   });
 
   it('uses menu Home directly after a finished or historical game', () => {
@@ -288,10 +417,10 @@ describe('uni-app room and application lifecycle', () => {
     expect(vm.profile.avatarPreview).toBe('');
   });
 
-  it('locks the board after the heartbeat grace period and recovers after sync', async () => {
+  it('locks the board at the current 12-second heartbeat boundary and recovers after sync', async () => {
     const vm = model(); const { room, onRoom } = seatedRoom(vm);
     expect(vm.peerConnected.value).toBe(true); expect(vm.canPlay.value).toBe(true);
-    vi.advanceTimersByTime(PEER_STALE_MS - 1); expect(vm.peerConnected.value).toBe(true);
+    vi.advanceTimersByTime(11999); expect(vm.peerConnected.value).toBe(true);
     vi.advanceTimersByTime(1);
     expect(vm.peerConnected.value).toBe(false); expect(vm.canPlay.value).toBe(false);
     expect(vm.turnText.value).toContain('连接暂停');
@@ -330,6 +459,48 @@ describe('uni-app room and application lifecycle', () => {
     expect(vm.state.room).toMatchObject({ hostId: 'host', guestId: null });
     expect(vm.state.toast).toContain('回到你开的这张棋桌');
     expect(vm.shareMessage().path).toBe(`/pages/index/index?roomId=${room.code}`);
+  });
+
+  it('uses the latest color for profiles while preserving host permissions', async () => {
+    const vm = model();
+    const room = { ...inviteRoom('waiting'), guestId: null, hostName: '房主棋手' };
+    roomClient.request.mockResolvedValueOnce({ ok: true, room, color: 1 });
+    await vm.load({ roomId: room.code });
+    const whiteHost = { ...room, hostColor: 2 as const, rev: 2 };
+    roomClient.request.mockResolvedValueOnce({ ok: true, room: whiteHost, color: 2 });
+    await vm.setRoomColor(2);
+    expect(roomClient.request).toHaveBeenLastCalledWith({ action: 'friends', op: 'set-color', code: room.code, rev: 1, hostColor: 2 });
+    expect(vm.isRoomHost.value).toBe(true);
+    expect(vm.seatProfile(2).name).toBe('房主棋手');
+    expect(vm.roomMainLabel.value).toBe('邀请微信好友');
+    const onRoom = roomClient.watch.mock.calls[0][1] as (value: FriendRoom, color: 1 | 2) => void;
+    onRoom({ ...whiteHost, guestId: 'guest', guestName: '好友棋手', rev: 3 }, 2);
+    expect(vm.seatProfile(1).name).toBe('好友棋手');
+    expect(vm.roomMainLabel.value).toBe('开始这一局');
+  });
+
+  it('prompts for the other seat’s swap, keeps it available after closing, and ignores stale sync after acceptance', async () => {
+    const vm = model();
+    const { room, onRoom } = seatedRoom(vm, 'waiting');
+    const pending = { ...room, swapBy: 'guest' as const, rev: room.rev + 1 };
+    vm.openSheet('settings');
+    onRoom(pending, 1); await nextTick();
+    expect(vm.state.sheet).toBe('settings');
+    vm.closeSheet(); await nextTick();
+    expect(vm.state).toMatchObject({ sheet: 'swap-colors', sheetOpen: true, swapTarget: 2, color: 1 });
+    expect(vm.roomMainDisabled.value).toBe(true);
+    vm.closeSheet(); await nextTick();
+    onRoom(pending, 1); await nextTick();
+    expect(vm.state.sheetOpen).toBe(false);
+    expect(vm.swapRequest.value).toBe('incoming');
+    vm.reviewSwap();
+    roomClient.request.mockResolvedValueOnce({ ok: true, room: { ...room, hostColor: 2, rev: pending.rev + 1 }, color: 2 });
+    await vm.respondToSwap(true); await nextTick();
+    expect(roomClient.request).toHaveBeenLastCalledWith({ action: 'friends', op: 'swap-accept', code: room.code, rev: pending.rev });
+    onRoom(pending, 1); await nextTick();
+    expect(vm.state).toMatchObject({ sheetOpen: false, color: 2 });
+    expect(vm.isRoomHost.value).toBe(true);
+    expect(vm.roomMainDisabled.value).toBe(false);
   });
 
   it('handles a warm invite and returns an already seated player without a new join', async () => {
@@ -393,18 +564,6 @@ describe('uni-app room and application lifecycle', () => {
     expect(roomClient.watch).not.toHaveBeenCalled();
   });
 
-  it('hides a cloud failure behind a neutral retry hint on the join screen', async () => {
-    sessionStorage.setItem('fanpan.active-room', '123456');
-    roomClient.request.mockResolvedValueOnce({
-      ok: false,
-      error: '云端服务暂不可用，请检查环境、集合和云函数部署状态',
-      transient: true,
-    });
-    const vm = model(); await vm.load();
-    expect(vm.state).toMatchObject({ screen: 'join', room: null, busy: false, joinError: '暂时没能连上棋桌，请稍后再试。' });
-    expect(vm.state.joinError).not.toContain('云端');
-  });
-
   it('ignores malformed shared room numbers without a request', async () => {
     const vm = model(); await vm.load({ roomId: '12345x' });
     expect(vm.state.screen).toBe('home'); expect(roomClient.request).not.toHaveBeenCalled();
@@ -433,6 +592,17 @@ describe('uni-app room and application lifecycle', () => {
     expect(vm.state).toMatchObject({ copied: false, sheet: 'copy-manually', sheetOpen: true });
     expect(vm.state.manualText).toContain('https://preview.example.test/#/?roomId=123456');
     expect(vm.state.toast).not.toContain('已复制');
+  });
+
+  it('copies the room invitation without a second app toast', async () => {
+    const vm = model(); seatedRoom(vm, 'waiting');
+    vi.stubGlobal('location', { origin: 'https://preview.example.test', pathname: '/' });
+    vi.stubGlobal('uni', {
+      ...uni,
+      setClipboardData: (options: UniNamespace.SetClipboardDataOptions) => options.success?.({ errMsg: 'setClipboardData:ok' }),
+    });
+    await vm.copyInvite();
+    expect(vm.state).toMatchObject({ copied: true, sheetOpen: false, toast: '' });
   });
 });
 
@@ -493,6 +663,7 @@ describe('uni-app tap and move feedback', () => {
   });
 
   it('pulses skill detail, equip, use and enabled undo exactly once each', async () => {
+    learnSkills(['charge']);
     const vm = model(); vm.start('local'); vm.undo();
     expect(vibrate).not.toHaveBeenCalled();
     vm.selectSkill('charge'); await nextTick(); expect(vm.state.tap).toBe('skill-charge');
@@ -509,6 +680,7 @@ describe('uni-app tap and move feedback', () => {
   });
 
   it('does not vibrate or pulse disabled, spent, classic or locked skill use', async () => {
+    learnSkills(['bomb', 'charge'], 'bomb');
     const vm = model(); vm.start('local'); vm.state.game!.energies[1] = 0;
     await vm.useSkill(); expect(vibrate).not.toHaveBeenCalled();
     vm.state.selectedSkill = 'charge'; vm.state.game!.chargeUsed[1] = true;
@@ -531,6 +703,7 @@ describe('uni-app tap and move feedback', () => {
   });
 
   it('retains 12ms for AI moves and the bomb rhythm after the human tap', async () => {
+    learnSkills(['bomb'], 'bomb');
     const vm = model(); vm.selectVariant('classic'); vm.start('ai'); await vm.sendMove(19);
     vi.advanceTimersByTime(700 + 550);
     expect(vm.state.game?.history).toHaveLength(2); expect(vibrate.mock.calls).toEqual([[8], [12]]);
@@ -557,6 +730,7 @@ describe('uni-app tap and move feedback', () => {
   });
 
   it('rejects invalid room attempts before sending or haptics and retains room bomb feedback', async () => {
+    learnSkills(['bomb'], 'bomb');
     const vm = model(); const { room } = seatedRoom(vm);
     await vm.sendMove(0); expect(roomClient.request).not.toHaveBeenCalled(); expect(vibrate).not.toHaveBeenCalled();
     vm.state.armed = 'bomb'; vm.state.game!.energies[1] = 2;
@@ -579,40 +753,56 @@ describe('uni-app tap and move feedback', () => {
     expect(vibrate.mock.calls).toEqual([[8]]);
   });
 
-  it('keeps transport failures out of player-facing toasts and resyncs silently', async () => {
-    const vm = model(); const { room } = seatedRoom(vm);
-    const moved = { ...room, rev: 2, game: playMove(room.game, 19, 1).game };
-    roomClient.request
-      .mockResolvedValueOnce({ ok: false, error: '暂时无法连接棋桌，请检查网络和云函数配置。', transient: true })
-      .mockResolvedValueOnce({ ok: true, room: moved, color: 1 });
-    await vm.sendMove(19);
-    expect(roomClient.request).toHaveBeenCalledTimes(2);
-    expect(vm.state.toast).toBe('');
-    expect(vm.state.room?.rev).toBe(2);
-    expect(vm.state.game?.history).toHaveLength(1);
-  });
-
-  it('still tells the player about a rule-level rejection', async () => {
-    const vm = model(); const { room } = seatedRoom(vm);
-    roomClient.request
-      .mockResolvedValueOnce({ ok: false, error: '非本房间对局玩家' })
-      .mockResolvedValueOnce({ ok: true, room, color: 1 });
-    await vm.sendMove(19);
-    expect(vm.state.toast).toBe('非本房间对局玩家');
-  });
-
   it('ignores a repair sync after disposal and clears all timers and motion listeners', async () => {
     const vm = model(); const { room } = seatedRoom(vm);
     const repair = deferred<FriendResponse>();
     roomClient.request.mockResolvedValueOnce({ ok: false, error: '版本已更新' }).mockReturnValueOnce(repair.promise);
-    const sent = vm.sendMove(19); await vi.advanceTimersByTimeAsync(0);
+    const sent = vm.sendMove(19);
+    // Optimistic placement renders and plays stone sound immediately on tap.
+    expect(vm.state.game?.history).toHaveLength(1);
+    expect(audio.play).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(0);
+    // Rejection immediately rolls back the optimistic move and suspends audio before repair sync resolves.
+    expect(vm.state.game?.history).toHaveLength(0);
+    expect(audio.stop).toHaveBeenCalled();
     expect(roomClient.request).toHaveBeenCalledTimes(2);
+    audio.play.mockClear();
     vm.tapControl('more'); vm.toast('检查'); vm.dispose();
     repair.resolve({ ok: true, room: { ...room, rev: 2, game: playMove(room.game, 19, 1).game } });
     await sent; await nextTick();
     expect(vm.state.game?.history).toHaveLength(0); expect(vm.state.tap).toBe('');
     expect(vi.getTimerCount()).toBe(0); expect(motionListeners.size).toBe(0);
     expect(audio.play).not.toHaveBeenCalled();
+  });
+
+  it('derives updated seat color on watch push without color and tolerates phone-server clock skew', () => {
+    // 1. Watch push (`color === undefined`) after color swap updates host/guest color accurately.
+    const vm = model(); const { room, onRoom } = seatedRoom(vm, 'waiting');
+    expect(vm.state.color).toBe(1);
+    onRoom({ ...room, rev: 2, swapBy: 'host' });
+    onRoom({ ...room, rev: 3, hostColor: 2 });
+    expect(vm.state.color).toBe(2);
+    expect(vm.state.toast).toContain('白棋');
+
+    // 2. Authoritative response calibrates serverSkew when phone clock is 20s ahead of server clock.
+    const serverTime = Date.now() - 20000;
+    const skewedPlaying: FriendRoom = {
+      ...room,
+      phase: 'playing',
+      rev: 4,
+      hostColor: 1,
+      updated: serverTime,
+      hostSeen: serverTime,
+      guestSeen: serverTime - 1000,
+    };
+    const watchCall = roomClient.watch.mock.calls[roomClient.watch.mock.calls.length - 1];
+    const onAuthoritativeRoom = watchCall[1] as (next: FriendRoom, color?: 1 | 2) => void;
+    onAuthoritativeRoom(skewedPlaying, 1);
+    expect(vm.peerConnected.value).toBe(true);
+    vi.advanceTimersByTime(10999);
+    expect(vm.peerConnected.value).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(vm.peerConnected.value).toBe(false);
   });
 
   it('uses native light haptics without claiming custom duration and cancels pending bomb pulses on destroy', () => {
@@ -634,5 +824,67 @@ describe('uni-app tap and move feedback', () => {
     const feedback = createFeedback(() => ({ ...DEFAULT_PREFERENCES })); feedbacks.push(feedback);
     expect(() => { feedback.tap(); feedback.play(); }).not.toThrow();
     expect(nativeVibrate).not.toHaveBeenCalled(); expect(audio.play).toHaveBeenCalledTimes(1);
+  });
+
+  it('builds WeChat share payloads for home, waiting rooms, results, and after returning home', async () => {
+    const vm = model();
+    expect(vm.shareMessage()).toEqual({
+      title: '黑白之间，总有一手新可能。',
+      path: '/pages/index/index',
+      imageUrl: '/static/reversi-share.png',
+    });
+    expect(vm.shareTimeline()).toEqual({
+      title: '翻盘棋 · 黑白之间，总有一手新可能。',
+      query: '',
+      imageUrl: '/static/reversi-share.png',
+    });
+
+    const waitingRoom = { ...inviteRoom('waiting'), guestId: null };
+    vm.state.room = waitingRoom;
+    vm.state.game = waitingRoom.game;
+    vm.navigate('room');
+    expect(vm.shareMessage()).toEqual({
+      title: `来翻盘棋，和我下一局 · 房间 ${waitingRoom.code}`,
+      path: `/pages/index/index?roomId=${waitingRoom.code}`,
+      imageUrl: '/static/reversi-share.png',
+    });
+    expect(vm.shareTimeline()).toEqual({
+      title: `来翻盘棋，和我下一局 · 房间 ${waitingRoom.code}`,
+      query: `roomId=${waitingRoom.code}`,
+      imageUrl: '/static/reversi-share.png',
+    });
+    vm.openSheet('settings');
+    expect(vm.shareMessage().path).toBe(`/pages/index/index?roomId=${waitingRoom.code}`);
+
+    vm.state.room = null;
+    vm.closeSheet();
+    vm.start('ai');
+    await vm.sendMove(19);
+    await vm.resign();
+    const record = vm.activeRecord.value!;
+    expect(vm.state.screen).toBe('result');
+    expect(vm.shareMessage()).toEqual({
+      title: `翻盘棋 · 黑 ${record.black} : ${record.white} 白，下次再会。`,
+      path: '/pages/index/index',
+      imageUrl: '/static/reversi-share.png',
+    });
+    expect(vm.shareTimeline()).toEqual({
+      title: `翻盘棋 · 黑 ${record.black} : ${record.white} 白，下次再会。`,
+      query: '',
+      imageUrl: '/static/reversi-share.png',
+    });
+
+    vm.back();
+    expect(vm.state.screen).toBe('home');
+    expect(vm.shareMessage()).toEqual({
+      title: '黑白之间，总有一手新可能。',
+      path: '/pages/index/index',
+      imageUrl: '/static/reversi-share.png',
+    });
+    expect(vm.shareTimeline()).toEqual({
+      title: '翻盘棋 · 黑白之间，总有一手新可能。',
+      query: '',
+      imageUrl: '/static/reversi-share.png',
+    });
   });
 });

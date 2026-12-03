@@ -12,6 +12,19 @@ const appId = 'wx0000000000000000';
 const cloudEnv = 'test-env';
 const tempDirs: string[] = [];
 
+function makePngStub(width = 750, height = 600, interlace = 0, extraBytes = 0) {
+  const buf = Buffer.alloc(33 + extraBytes);
+  Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).copy(buf, 0);
+  buf.writeUInt32BE(13, 8);
+  buf.write('IHDR', 12, 'ascii');
+  buf.writeUInt32BE(width, 16);
+  buf.writeUInt32BE(height, 20);
+  buf[24] = 8;
+  buf[25] = 6;
+  buf[28] = interlace;
+  return buf;
+}
+
 async function makeProject(overrides: {
   appId?: string;
   target?: string;
@@ -41,6 +54,7 @@ async function makeProject(overrides: {
   await write('pages/index/index.json', '{}\n');
   await write('pages/index/index.wxml', '<view />\n');
   await write('static/reversi-table.jpg', Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+  await write('static/reversi-share.png', makePngStub());
   await write('cloudfunctions/reversiRoom/index.js', 'exports.main = async () => ({});\n');
   await write('cloudfunctions/reversiRoom/package.json', JSON.stringify({
     main: 'index.js', dependencies: { 'wx-server-sdk': 'latest' },
@@ -194,6 +208,39 @@ describe('微信发布产物校验', () => {
     const imageResult = validate(malformedImage, '--compile-only');
     expect(imageResult.status).not.toBe(0);
     expect(imageResult.stderr).toContain('完整的 JPEG');
+
+    const progressiveImage = await makeProject();
+    await writeFile(
+      resolve(progressiveImage, 'static/reversi-table.jpg'),
+      Buffer.from([0xff, 0xd8, 0xff, 0xc2, 0x00, 0x0b, 0x08, 0x00, 0x01, 0x00, 0x01, 0x03, 0x01, 0x11, 0x00, 0xff, 0xda, 0xff, 0xd9]),
+    );
+    const progressiveResult = validate(progressiveImage, '--compile-only');
+    expect(progressiveResult.status).not.toBe(0);
+    expect(progressiveResult.stderr).toContain('Baseline JPEG');
+
+    const missingShare = await makeProject();
+    await rm(resolve(missingShare, 'static/reversi-share.png'));
+    const missingShareResult = validate(missingShare, '--compile-only');
+    expect(missingShareResult.status).not.toBe(0);
+    expect(missingShareResult.stderr).toContain('static/reversi-share.png');
+
+    const badRatioShare = await makeProject();
+    await writeFile(resolve(badRatioShare, 'static/reversi-share.png'), makePngStub(500, 500, 0));
+    const badRatioResult = validate(badRatioShare, '--compile-only');
+    expect(badRatioResult.status).not.toBe(0);
+    expect(badRatioResult.stderr).toContain('750×600');
+
+    const interlacedShare = await makeProject();
+    await writeFile(resolve(interlacedShare, 'static/reversi-share.png'), makePngStub(750, 600, 1));
+    const interlacedResult = validate(interlacedShare, '--compile-only');
+    expect(interlacedResult.status).not.toBe(0);
+    expect(interlacedResult.stderr).toContain('非隔行扫描');
+
+    const oversizedShare = await makeProject();
+    await writeFile(resolve(oversizedShare, 'static/reversi-share.png'), makePngStub(750, 600, 0, 128 * 1024));
+    const oversizedShareResult = validate(oversizedShare, '--compile-only');
+    expect(oversizedShareResult.status).not.toBe(0);
+    expect(oversizedShareResult.stderr).toContain('小于 128 KB');
   });
 
   it('routes open as compile-only and all published tool operations as release builds', async () => {

@@ -454,6 +454,173 @@
   min-width: 0;
 }
 
+.reversi-app .room-color-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 0 14px;
+  padding: 5px 6px 5px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.reversi-app .room-color-row .strong {
+  display: block;
+  font-size: 13px;
+}
+
+.reversi-app .room-color-row .small-text {
+  display: block;
+  margin-top: 2px;
+}
+
+.reversi-app .room-color-options {
+  display: flex;
+  gap: 4px;
+}
+
+.reversi-app .room-color-row .room-color-option {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: var(--fg);
+  background: transparent;
+  font: 600 12px/1.25 var(--body);
+  white-space: nowrap;
+}
+
+.reversi-app .room-color-row .room-color-option.selected {
+  background: var(--bg);
+  border-color: var(--border);
+  box-shadow: 0 1px 2px rgba(24, 38, 29, .08);
+}
+
+.reversi-app .room-color-stone {
+  width: 12px;
+  height: 12px;
+  border: 1px solid rgba(35, 39, 28, .26);
+  border-radius: 50%;
+  background: #242821;
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, .25);
+}
+
+.reversi-app .room-color-stone.white {
+  background: #fff9eb;
+}
+
+.reversi-app .skill-center-intro,
+.reversi-app .skill-practice-intro {
+  padding-bottom: 16px;
+}
+
+.reversi-app .skill-count {
+  display: block;
+  margin-top: 9px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.reversi-app .skill-lesson {
+  margin-bottom: 10px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.reversi-app .skill-lesson-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.reversi-app .skill-lesson-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.reversi-app .skill-lesson-name .strong,
+.reversi-app .skill-lesson-name .small-text {
+  display: block;
+}
+
+.reversi-app .skill-lesson-status {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.reversi-app .skill-lesson-status.unlocked {
+  color: var(--felt);
+  font-weight: 600;
+}
+
+.reversi-app .skill-lesson > .p {
+  margin: 9px 0 4px;
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.reversi-app .skill-lesson-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.reversi-app .skill-lesson-actions .btn {
+  flex: 1;
+  min-height: 44px;
+  padding: 8px 12px;
+  font-size: 13px;
+}
+
+.reversi-app .skill-practice-guide,
+.reversi-app .skill-practice-energy {
+  margin: 0 auto 12px;
+  max-width: 360px;
+  font-size: 13px;
+}
+
+.reversi-app .skill-practice-guide {
+  min-height: 42px;
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  line-height: 1.6;
+}
+
+.reversi-app .skill-practice .board-frame {
+  width: min(100%, 360px, max(214px, calc(var(--phone-h) - 340px)));
+}
+
+.reversi-app #practice-board { --preview: var(--black); }
+
+.reversi-app .skill-practice-energy {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 13px;
+  color: var(--muted);
+}
+
+.reversi-app .skill-complete-label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--felt);
+  font-size: 14px;
+  font-weight: 600;
+}
+
 /* Friend-room avatars also replace the generic stones during the match. */
 .reversi-app .player .player-avatar {
   width: 28px;
@@ -1030,8 +1197,13 @@
   flex: none;
 }
 
-.reversi-app .replay-board {
+.reversi-app .replay-board,
+.reversi-app .result-board {
   grid-template-rows: repeat(8, minmax(0, 1fr));
+}
+
+.reversi-app .skill-demo {
+  grid-template-rows: repeat(3, minmax(0, 1fr));
 }
 
 /* Transient feedback sits below the header so it never covers the keypad. */

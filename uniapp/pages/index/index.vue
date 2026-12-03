@@ -1,11 +1,20 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
-import { onBackPress, onHide, onLoad, onShow, onShareAppMessage } from '@dcloudio/uni-app';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { onBackPress, onHide, onLoad, onResize, onShareAppMessage, onShareTimeline, onShow } from '@dcloudio/uni-app';
 import AppIcon from '../../components/AppIcon.vue';
 import ChessBoard from '../../components/ChessBoard.vue';
 import GameSheets from '../../components/GameSheets.vue';
 import PlayerAvatar from '../../components/PlayerAvatar.vue';
+import type { Color } from '../../../src/friends/game';
+import { SKILL_PRACTICE_TEXT } from '../../lib/skill-practice';
+// #ifdef MP-WEIXIN
+import HomeReplay from '../../components/HomeReplay.vue';
+// #endif
+// #ifndef MP-WEIXIN
+import { HOME_DEMO_MOVES, HOME_DEMO_START } from '../../../src/friends/home-demo';
+// #endif
 import { useReversi } from '../../lib/use-reversi';
+import { computeNativeLayout, isShortScreen } from '../../lib/viewport';
 
 const model = useReversi();
 const vm = reactive(model);
@@ -14,19 +23,89 @@ const score = model.score;
 const current = model.activeRecord;
 const resultBoard = computed(() => current.value?.board ?? s.game?.board ?? Array(64).fill(0));
 const resultTitle = computed(() => current.value ? vm.resultTitle(current.value) : '这一局，尚未结束。');
-const roomHost = computed(() => !!s.room && vm.myColor === 1);
+const roomHost = model.isRoomHost;
 const roomGuest = computed(() => !!s.room?.guestId);
 const roomNeedsAction = computed(() => roomHost.value && (roomGuest.value || !!s.room && s.room.expires <= s.now));
-const guestWaitingRematch = computed(() => !!s.room && !s.record && s.color === 2);
+const guestWaitingRematch = computed(() => !!s.room && !s.record && !roomHost.value);
+const seatColors = [{ color: 1, label: '黑棋' }, { color: 2, label: '白棋' }] as const;
 const moveCount = computed(() => s.game?.history.length ?? 0);
 const turnNumber = computed(() => String(moveCount.value + 1).padStart(2, '0'));
 const canUndo = computed(() => !!s.game && !s.game.over && s.game.mode !== 'room' && !!s.game.history.length && !s.locked && !s.thinking);
+const practicedSkill = computed(() => s.practice ? vm.SKILLS[s.practice.key] : null);
+const practiceHint = computed(() => vm.practiceTargets.length === 1 ? vm.practiceTargets[0] : -1);
 const statRate = computed(() => s.totals.games ? `${Math.round(s.totals.wins / s.totals.games * 100)}%` : '—');
 const noticeLabel = computed(() => s.toast);
-const homeGifFailed = ref(false);
-const homePhoto = computed(() => !homeGifFailed.value && !vm.reducedMotion()
-  ? '/static/reversi-home.gif'
-  : '/static/reversi-table.jpg');
+// #ifndef MP-WEIXIN
+const homeCells = Array.from({ length: 64 }, (_, index) => {
+  const row = Math.floor(index / 8) - 3.5;
+  const column = index % 8 - 3.5;
+  const perspective = 1 - .035 * row;
+  return {
+    index,
+    style: {
+      left: `${(345 + (55 * column - 4.8 * row) / perspective) / 6.6}%`,
+      top: `${(196 + (-8 * column + 35 * row - 3) / perspective) / 4.4}%`,
+      width: `${6.75 / perspective}%`,
+      height: `${6.95 / perspective}%`,
+      zIndex: Math.floor(index / 8) + 2,
+    },
+  };
+});
+const homeBoard = ref<number[]>([...HOME_DEMO_START]);
+const homeDropping = ref(-1);
+const homeFlipping = ref<number[]>([]);
+const homeFading = ref(false);
+let homeDemoRun = 0;
+let homeDemoTimers: ReturnType<typeof setTimeout>[] = [];
+function stopHomeDemo() {
+  homeDemoRun++;
+  homeDemoTimers.forEach(clearTimeout);
+  homeDemoTimers = [];
+  homeDropping.value = -1;
+  homeFlipping.value = [];
+  homeFading.value = false;
+}
+function startHomeDemo() {
+  stopHomeDemo();
+  homeBoard.value = [...HOME_DEMO_START];
+  if (s.screen !== 'home' || !s.visible || vm.reducedMotion()) return;
+  const run = homeDemoRun;
+  const later = (task: () => void, delay: number) => {
+    const timer = setTimeout(() => { if (run === homeDemoRun) task(); }, delay);
+    homeDemoTimers.push(timer);
+  };
+  let board = [...HOME_DEMO_START];
+  let moveIndex = 0;
+  const next = () => {
+    if (moveIndex >= HOME_DEMO_MOVES.length) {
+      homeFading.value = true;
+      later(() => {
+        board = [...HOME_DEMO_START];
+        homeBoard.value = board;
+        homeFading.value = false;
+        moveIndex = 0;
+      }, 360);
+      later(next, 1450);
+      return;
+    }
+    const move = HOME_DEMO_MOVES[moveIndex++];
+    board = board.slice();
+    board[move.i] = move.color;
+    homeBoard.value = board;
+    homeDropping.value = move.i;
+    later(() => { homeDropping.value = -1; }, 280);
+    later(() => { homeFlipping.value = move.flips; }, 180);
+    later(() => {
+      board = board.slice();
+      for (const index of move.flips) board[index] = move.color;
+      homeBoard.value = board;
+    }, 360);
+    later(() => { homeFlipping.value = []; }, 560);
+    later(next, 980);
+  };
+  later(next, 900);
+}
+// #endif
 const tabs = [
   { screen: 'home', label: '棋桌', icon: 'board' },
   { screen: 'records', label: '棋谱', icon: 'book' },
@@ -40,44 +119,44 @@ touchDevice = typeof matchMedia === 'function' && matchMedia('(hover: none)').ma
 // #ifdef MP-WEIXIN
 touchDevice = true;
 // #endif
-const nativeLayout = reactive({ top: 0, capsuleRight: 92, capsuleHeight: 44, height: 0 });
-// Short screens keep the mode actions outside the scroll area so they never slip below the fold.
-const shortScreen = ref(false);
-function measureShortScreen() {
-  // #ifdef H5
-  shortScreen.value = window.innerHeight <= 700;
-  // #endif
-  // #ifdef MP-WEIXIN
-  shortScreen.value = nativeLayout.height > 0 && nativeLayout.height <= 700;
-  // #endif
-}
+const nativeLayout = ref<ReturnType<typeof computeNativeLayout>>();
+const viewportHeight = ref(0);
+const shortScreen = computed(() => isShortScreen(viewportHeight.value));
 // #ifdef H5
+function measureShortScreen() {
+  viewportHeight.value = document.getElementById('phone')?.clientHeight || window.innerHeight;
+}
 onMounted(() => window.addEventListener('resize', measureShortScreen));
 onBeforeUnmount(() => window.removeEventListener('resize', measureShortScreen));
 // #endif
 // #ifdef MP-WEIXIN
 native = true;
-const system = uni.getWindowInfo();
-const capsule = uni.getMenuButtonBoundingClientRect();
-nativeLayout.top = system.statusBarHeight;
-nativeLayout.height = system.windowHeight;
-nativeLayout.capsuleRight = system.windowWidth - capsule.left + 8;
-nativeLayout.capsuleHeight = Math.max(44, capsule.height + (capsule.top - system.statusBarHeight) * 2);
-measureShortScreen();
+function measureNativeLayout(size?: { windowWidth: number; windowHeight: number }) {
+  const windowInfo = uni.getWindowInfo();
+  const layout = computeNativeLayout({ ...windowInfo, ...size }, uni.getMenuButtonBoundingClientRect());
+  nativeLayout.value = layout;
+  viewportHeight.value = layout.height - layout.top - layout.bottom;
+}
+measureNativeLayout();
+onResize(({ size }) => measureNativeLayout(size));
 // #endif
-const phoneStyle = computed(() => native ? {
-  '--native-top': `${nativeLayout.top}px`, '--native-capsule-right': `${nativeLayout.capsuleRight}px`,
-  '--native-header': `${nativeLayout.capsuleHeight}px`, '--phone-h': `${nativeLayout.height}px`,
-} : {});
+const phoneStyle = computed(() => {
+  const layout = nativeLayout.value;
+  return layout ? {
+    '--native-top': `${layout.top}px`, '--native-capsule-right': `${layout.capsuleRight}px`,
+    '--native-header': `${layout.capsuleHeight}px`, '--phone-h': `${layout.height}px`,
+    '--safe-bottom': `${layout.bottom}px`, '--safe-left': `${layout.left}px`, '--safe-right': `${layout.right}px`,
+  } : {};
+});
 const needsProfileHint = computed(() => {
   const mine = vm.seatProfile(vm.myColor);
   return !mine.name || (native && (!mine.avatar || vm.avatarLocalOnly));
 });
-function roomPlayerName(color: 1 | 2) {
+function roomPlayerName(color: Color) {
   const name = vm.seatProfile(color).name;
   return name || (color === vm.myColor ? '你' : '好友');
 }
-function seatInitial(color: 1 | 2) {
+function seatInitial(color: Color) {
   const name = vm.seatProfile(color).name;
   if (name) return name.slice(0, 1);
   return color === vm.myColor ? '你' : '友';
@@ -172,9 +251,16 @@ onMounted(() => {
   // #ifdef H5
   measureShortScreen();
   document.addEventListener('keydown', onKeyboard);
+  startHomeDemo();
   // #endif
 });
-onLoad(options => { void vm.load((options ?? {}) as Record<string, string | undefined>); });
+onLoad(options => {
+  // #ifdef MP-WEIXIN
+  uni.showShareMenu?.({ withShareTicket: true, menus: ['shareAppMessage', 'shareTimeline'] });
+  void vm.prepareShareImage();
+  // #endif
+  void vm.load((options ?? {}) as Record<string, string | undefined>);
+});
 // #ifdef MP-WEIXIN
 let firstShow = true;
 const shareScenes = [1007, 1008, 1036, 1044];
@@ -182,6 +268,7 @@ const shareScenes = [1007, 1008, 1036, 1044];
 onShow(() => {
   let code: string | undefined;
   // #ifdef MP-WEIXIN
+  measureNativeLayout();
   const entry = firstShow ? undefined : uni.getEnterOptionsSync?.();
   firstShow = false;
   if (entry?.path?.replace(/^\//, '') === 'pages/index/index' && shareScenes.includes(entry.scene)) {
@@ -190,12 +277,27 @@ onShow(() => {
   }
   // #endif
   void vm.show(code);
+  // #ifndef MP-WEIXIN
+  startHomeDemo();
+  // #endif
 });
-onHide(() => vm.hide());
+// #ifndef MP-WEIXIN
+watch(() => s.screen, screen => { if (screen === 'home') startHomeDemo(); else stopHomeDemo(); });
+// #endif
+onHide(() => {
+  vm.hide();
+  // #ifndef MP-WEIXIN
+  stopHomeDemo();
+  // #endif
+});
 onBackPress(() => { vm.back(); return true; });
 onShareAppMessage(() => vm.shareMessage());
+onShareTimeline(() => vm.shareTimeline());
 onBeforeUnmount(() => {
   vm.dispose();
+  // #ifndef MP-WEIXIN
+  stopHomeDemo();
+  // #endif
   // #ifdef H5
   document.removeEventListener('keydown', onKeyboard);
   // #endif
@@ -203,7 +305,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <view class="reversi-app" :class="{ 'effects-off': !s.settings.effects, 'touch-device': touchDevice }">
+  <view class="reversi-app" :class="{ 'effects-off': !s.settings.effects, 'touch-device': touchDevice, 'native-app': native }">
     <view class="desk" data-od-id="desktop-game-manual">
       <view class="margin-note left" data-od-id="desktop-game-manual">
         <view class="desktop-folio"><text class="text">黑白棋 · 对弈手册</text><text class="text">〇一</text></view>
@@ -234,27 +336,102 @@ onBeforeUnmount(() => {
         </view>
 
         <scroll-view class="viewport" :inert="s.sheetOpen || undefined" scroll-y :scroll-top="s.scrollTop" :scroll-with-animation="false" @scroll="vm.onScroll($event.detail.scrollTop)" @touchstart="swipeStart" @touchend="swipeEnd" @touchcancel="swipe = null" data-od-id="game-screens">
-          <view class="screen-stack" :data-nav="s.nav">
+          <view class="screen-stack" :class="{ 'tab-reveal': s.nav === 'tab' }" :data-nav="s.nav">
             <view id="screen-home" v-show="s.screen === 'home' || s.leaving === 'home'" :inert="s.screen !== 'home' || undefined" tabindex="-1" class="screen home" :class="{ active: s.screen === 'home', leaving: s.leaving === 'home' }" aria-label="棋桌首页" data-od-id="home-screen">
               <view class="section-line"><text class="text">闲时一局 · 好友同乐</text><text class="text">棋桌 / 〇一</text></view>
               <view class="intro"><view class="h1 home-title" data-od-id="home-title">落子有声，<text class="line-break">
   </text>翻盘有你。</view><view class="stamp">棋友相逢</view></view>
-              <view data-od-id="reversi-table-image">
-                <view class="table-photo"><image class="image" :src="homePhoto" width="1100" height="733" mode="widthFix" alt="木框深绿棋盘上，黑棋翻为白棋" @error="homeGifFailed = true" /></view>
+              <view class="home-poster" data-od-id="reversi-table-image">
+                <view class="table-photo">
+                  <!-- #ifdef MP-WEIXIN -->
+                  <HomeReplay :active="s.screen === 'home' && s.visible" />
+                  <!-- #endif -->
+                  <!-- #ifndef MP-WEIXIN -->
+                  <view class="table-scene">
+                    <image class="image" src="/static/reversi-home-board.jpg" width="660" height="440" mode="widthFix" alt="木框棋盘上，黑白棋子交替落子和翻转" />
+                    <view class="home-stones" :class="{ fading: homeFading }" aria-hidden="true">
+                      <view v-for="cell in homeCells" :key="cell.index" class="home-cell" :style="cell.style">
+                        <view v-if="homeBoard[cell.index]" class="home-stone" :class="[homeBoard[cell.index] === 1 ? 'black' : 'white', { dropping: homeDropping === cell.index, flipping: homeFlipping.includes(cell.index) }]" />
+                      </view>
+                    </view>
+                  </view>
+                  <!-- #endif -->
+                </view>
                 <view class="photo-caption"><text class="text">一方棋盘，等一位老友。</text><text class="text">8 × 8 · 黑白对弈</text></view>
               </view>
               <button role="button" tabindex="0" hover-class="none" class="btn primary" data-od-id="home-play" @click="action('home-play')">{{ s.game && !s.game.over ? '继续这一局' : '开始一局' }}<AppIcon end tone="ivory" name="arrow" /></button>
               <view class="friend-links">
-                <button role="button" tabindex="0" hover-class="none" class="text-btn" data-od-id="home-invite" @click="action('create-room')"><AppIcon name="friends" :size="15" />邀请好友</button>
-                <button role="button" tabindex="0" hover-class="none" class="text-btn" data-od-id="home-join" @click="action('join')">输入房间号<AppIcon name="arrow" :size="14" /></button>
+                <button role="button" tabindex="0" hover-class="none" class="text-btn" data-od-id="home-invite" @click="action('create-room')"><AppIcon name="friends" tone="felt" :size="15" />邀请好友</button>
+                <button role="button" tabindex="0" hover-class="none" class="text-btn" data-od-id="home-join" @click="action('join')">输入房间号<AppIcon name="arrow" tone="muted" :size="14" /></button>
               </view>
-              <view class="record-summary" data-od-id="home-player-record">
-                <view><text class="b">{{ s.totals.games }}</text><text class="text">已下对局</text></view>
-                <view><text class="b">{{ s.totals.wins }}</text><text class="text">获胜对局</text></view>
-                <view><text class="b">{{ statRate }}</text><text class="text">胜率</text></view>
-                <button role="button" tabindex="0" hover-class="none" class="icon-btn" aria-label="查看我的棋谱" data-od-id="home-records" @click="action('records')"><AppIcon name="arrow" :size="16" /></button>
+              <view class="home-hub" data-od-id="home-hub">
+                <button role="button" tabindex="0" hover-class="none" class="record-summary" aria-label="查看我的棋谱" data-od-id="home-player-record" @click="action('records')">
+                  <view class="record-stat"><text class="b">{{ s.totals.games }}</text><text class="text">已下对局</text></view>
+                  <view class="record-stat"><text class="b">{{ s.totals.wins }}</text><text class="text">获胜对局</text></view>
+                  <view class="record-stat"><text class="b">{{ statRate }}</text><text class="text">胜率</text></view>
+                  <view class="home-hub-arrow" data-od-id="home-records"><AppIcon name="arrow" tone="muted" :size="16" /></view>
+                </button>
+                <view class="home-hub-divider" aria-hidden="true" />
+                <button role="button" tabindex="0" hover-class="none" class="chapter-link home-skills" data-od-id="home-skills" @click="vm.openSkillCenter">
+                  <view class="chapter-no"><AppIcon name="energy" tone="felt" :size="18" /></view>
+                  <view class="home-entry-copy"><text class="strong">技能</text><text class="small-text">已解锁 {{ s.unlockedSkills.length }} / {{ vm.skillOptions.length }} 项</text></view>
+                  <view class="home-hub-arrow"><AppIcon name="arrow" tone="muted" :size="16" /></view>
+                </button>
+                <view class="home-hub-divider" aria-hidden="true" />
+                <button role="button" tabindex="0" hover-class="none" class="chapter-link home-chapter" data-od-id="home-chapter" @click="action('chapters')">
+                  <view class="chapter-no"><AppIcon name="chapters" tone="felt" :size="18" /></view>
+                  <view class="home-entry-copy"><view class="home-entry-head"><text class="strong">初识翻转</text><text class="home-chapter-tag">第一章</text></view><text class="small-text">从第一手，读懂黑白之间。</text></view>
+                  <view class="home-hub-arrow"><AppIcon name="arrow" tone="muted" :size="16" /></view>
+                </button>
               </view>
-              <button role="button" tabindex="0" hover-class="none" class="chapter-link" data-od-id="home-chapter" @click="action('chapters')"><text class="chapter-no">一</text><view><text class="strong">初识翻转</text><text class="small-text">从第一手，读懂黑白之间。</text></view><AppIcon name="arrow" :size="17" /></button>
+            </view>
+
+            <view id="screen-skill-center" v-show="s.screen === 'skill-center'" tabindex="-1" class="screen pad" :class="{ active: s.screen === 'skill-center' }" data-od-id="skill-center">
+              <view class="page-intro skill-center-intro">
+                <view class="h1">技能图鉴</view>
+                <view class="p">完成对应的棋盘练习即可解锁，随后可在趣味技能局装配。</view>
+                <text class="skill-count">已解锁 {{ s.unlockedSkills.length }} / {{ vm.skillOptions.length }}</text>
+              </view>
+              <view v-for="skill in vm.skillOptions" :key="skill.key" class="skill-lesson" :data-od-id="`skill-lesson-${skill.key}`">
+                <view class="skill-lesson-head">
+                  <view class="skill-symbol"><AppIcon :name="skill.icon" :tone="skill.unlocked ? 'ink' : 'muted'" :size="20" /></view>
+                  <view class="skill-lesson-name"><text class="strong">{{ skill.name }}</text><text class="small-text">{{ skill.cost ? `发动消耗 ${skill.cost} 点局内能量` : '不消耗局内能量' }}</text></view>
+                  <text class="skill-lesson-status" :class="{ unlocked: skill.unlocked }">{{ s.selectedSkill === skill.key ? '已装配' : skill.unlocked ? '已解锁' : '未解锁' }}</text>
+                </view>
+                <view class="p">{{ skill.detail }}</view>
+                <view class="small-text">{{ skill.limit }}</view>
+                <view class="skill-lesson-actions">
+                  <button role="button" tabindex="0" hover-class="none" class="btn secondary" :data-od-id="`practice-skill-${skill.key}`"
+                    @click="vm.startSkillPractice(skill.key)">{{ skill.unlocked ? '再练一次' : '练习解锁' }}<AppIcon v-if="!skill.unlocked" end name="arrow" :size="15" /></button>
+                  <button v-if="skill.unlocked && s.selectedSkill !== skill.key" role="button" tabindex="0" hover-class="none" class="btn primary"
+                    :data-od-id="`equip-skill-${skill.key}`" @click="vm.equipSkill(skill.key)">装配技能</button>
+                </view>
+              </view>
+            </view>
+
+            <view v-if="s.practice && practicedSkill" id="screen-skill-practice" tabindex="-1" class="screen pad active skill-practice" data-od-id="skill-practice">
+              <view class="page-intro skill-practice-intro">
+                <view class="h1">{{ practicedSkill.name }}</view>
+                <view class="p">{{ practicedSkill.short }}</view>
+              </view>
+              <view class="skill-practice-guide" aria-live="polite">
+                <text v-if="s.practice.step === 'activate'">先点击「发动{{ practicedSkill.name }}」。</text>
+                <text v-else-if="s.practice.step === 'place'">{{ SKILL_PRACTICE_TEXT[s.practice.key].next }}</text>
+                <text v-else>{{ SKILL_PRACTICE_TEXT[s.practice.key].result }}</text>
+              </view>
+              <ChessBoard board-id="practice-board" :board="s.practice.game.board" :legal="vm.practiceTargets" :hint="practiceHint"
+                :last="s.practice.game.last" :can-play="s.practice.step === 'place'" :effects="false" @move="vm.playPracticeMove" />
+              <view class="skill-practice-energy"><text>黑棋能量</text><text class="energy-value">{{ s.practice.game.energies[1] }} / 6</text></view>
+              <button v-if="s.practice.step === 'activate'" role="button" tabindex="0" hover-class="none" class="btn primary" data-od-id="practice-activate"
+                @click="vm.activatePracticeSkill">发动{{ practicedSkill.name }}</button>
+              <view v-else-if="s.practice.step === 'complete'" class="skill-practice-complete" data-od-id="practice-complete">
+                <view class="skill-complete-label"><AppIcon name="check" :size="17" /><text>{{ practicedSkill.name }}已解锁</text></view>
+                <view class="skill-lesson-actions">
+                  <button role="button" tabindex="0" hover-class="none" class="btn secondary" data-od-id="practice-return" @click="vm.back">返回技能页</button>
+                  <button v-if="s.selectedSkill !== s.practice.key" role="button" tabindex="0" hover-class="none" class="btn primary" data-od-id="practice-equip"
+                    @click="vm.equipSkill(s.practice.key)">装配技能</button>
+                </view>
+              </view>
             </view>
 
             <view id="screen-modes" v-show="s.screen === 'modes' || s.leaving === 'modes'" :inert="s.screen !== 'modes' || undefined" tabindex="-1" class="screen pad" :class="{ active: s.screen === 'modes', leaving: s.leaving === 'modes' }" aria-label="选择对局模式" data-od-id="mode-screen">
@@ -303,9 +480,16 @@ onBeforeUnmount(() => {
                 <ChessBoard v-if="s.game" :board="s.game.board" :legal="vm.legal" :turn="s.game.turn" :last="s.game.last" :hint="vm.boardHint" :can-play="vm.canPlay" :changed="s.changed" :effects="s.settings.effects && !vm.reducedMotion()" :effect="s.effect" @move="vm.sendMove" />
                 <view class="board-caption"><text class="text">{{ vm.moveFeedback }}</text><view class="sound-indicator" :class="{ playing: s.soundPlaying }"><view class="i" /><view class="i" /><view class="i" /><text>{{ s.settings.sound && s.settings.volume > 0 ? '音效已开' : '已静音' }}</text></view></view>
                 <view class="match-controls">
-                  <view v-if="s.game?.variant === 'skills'" class="energy-row" data-od-id="energy-meter"><text>{{ s.game.mode === 'local' ? (s.game.turn === 1 ? '黑棋' : '白棋') + '能量' : '你的能量' }}</text><view class="energy-pips"><view v-for="n in 6" :key="n" class="i" :class="{ full: n <= vm.energy }" /><text class="energy-value">{{ vm.energy }}/6</text></view><text class="small quiet">每落一子 +1</text></view>
+                  <view v-if="s.game?.variant === 'skills'" class="energy-row" data-od-id="energy-meter"><text>{{ s.game.mode === 'local' ? (s.game.turn === 1 ? '黑棋' : '白棋') + '能量' : '你的能量' }}</text><view class="energy-pips"><view v-for="n in 6" :key="n" class="i" :class="{ full: n <= vm.energy }" /><text class="energy-value">{{ vm.energy }}/6</text></view><text class="small quiet energy-hint">每落一子 +1</text></view>
                   <view v-if="s.game?.variant === 'skills'" class="skill-controls">
-                    <button role="button" tabindex="0" hover-class="none" class="equipped-skill" :class="{ 'tap-control': s.tap === 'skills' }" data-od-id="equipped-skill" @click="action('skills')"><view class="skill-symbol"><AppIcon :name="vm.selected.icon" /></view><view><text class="strong">{{ vm.selected.name }}</text><text class="small-text">{{ vm.selected.cost ? vm.selected.cost + ' 点能量' : '每局一次' }} · 点击更换</text></view></button>
+                    <button role="button" tabindex="0" hover-class="none" class="equipped-skill" :class="{ 'tap-control': s.tap === 'skills' }" data-od-id="equipped-skill" @click="action('skills')">
+                      <view class="skill-symbol"><AppIcon :name="vm.selected?.icon ?? 'lock'" /></view>
+                      <view>
+                        <text class="strong">{{ vm.selected?.name ?? '装配技能' }}</text>
+                        <text v-if="vm.selected" class="small-text">{{ vm.selected.cost ? vm.selected.cost + ' 点能量' : '每局一次' }} · 点击更换</text>
+                        <text v-else class="small-text">{{ s.unlockedSkills.length ? '选择已解锁技能' : '完成练习后解锁' }}</text>
+                      </view>
+                    </button>
                     <button role="button" :tabindex="(vm.skillDisabled) ? -1 : 0" hover-class="none" class="btn primary" :class="{ armed: s.armed, 'tap-control': s.tap === 'use-skill' }" :disabled="vm.skillDisabled" :aria-pressed="!!s.armed" data-od-id="activate-skill" @click="action('use-skill')">{{ vm.skillLabel }}</button>
                   </view>
                   <view v-else class="classic-note">经典黑白 · 每一手，只凭棋力。</view>
@@ -321,59 +505,90 @@ onBeforeUnmount(() => {
                       <text class="resign-mark" aria-hidden="true">止</text><text>认输</text>
                     </button>
                     <button role="button" tabindex="0" hover-class="none" class="text-btn" data-od-id="game-settings" @click="onSettings">
-                      <AppIcon :name="s.settings.sound && s.settings.volume > 0 ? 'sound' : 'mute'" /><text>{{ native ? '声音设置' : '声音与动效' }}</text>
+                      <AppIcon :name="s.settings.sound && s.settings.volume > 0 ? 'sound' : 'mute'" /><text>设置</text>
                     </button>
                   </view>
                 </view>
               </view>
             </view>
 
-            <view id="screen-room" v-show="(s.screen === 'room' || s.leaving === 'room') && s.room" :inert="s.screen !== 'room' || undefined" tabindex="-1" class="screen pad" :class="{ active: s.screen === 'room', leaving: s.leaving === 'room' }" aria-label="好友邀请房间" data-od-id="friend-room-screen">
+            <view id="screen-room" v-show="(s.screen === 'room' || s.leaving === 'room') && (s.room || s.creatingRoom)" :inert="s.screen !== 'room' || undefined" tabindex="-1" class="screen pad" :class="{ active: s.screen === 'room', leaving: s.leaving === 'room' }" aria-label="好友邀请房间" data-od-id="friend-room-screen">
               <view class="page-intro room-intro"><view><view class="eyebrow">好友棋桌</view><view class="h1" data-od-id="room-title">好棋，<text class="line-break">
   </text>就等你来。</view></view><view class="stamp">一席待君</view></view>
-              <view class="room-paper"><text class="small quiet">房间号</text><view class="room-code" data-od-id="room-six-digit-code">{{ vm.roomCode }}</view><text class="small quiet">{{ vm.roomExpiry }}</text></view>
+              <view class="room-paper">
+                <text class="small quiet">房间号</text>
+                <view class="room-code" data-od-id="room-six-digit-code">
+                  <!-- #ifdef MP-WEIXIN -->
+                  <view v-if="s.room" class="room-code-value">{{ vm.roomCode }}</view>
+                  <view v-else-if="s.creatingRoom" class="room-code-loading" aria-label="正在生成房间号">
+                    <view v-for="dot in 6" :key="dot" class="room-code-dot" :style="{ '--dot-delay': `${(dot - 1) * 90}ms` }" />
+                  </view>
+                  <!-- #endif -->
+                  <!-- #ifndef MP-WEIXIN -->
+                  {{ vm.roomCode }}
+                  <!-- #endif -->
+                </view>
+                <text class="small quiet">{{ vm.roomExpiry }}</text>
+              </view>
               <view class="seats">
                 <view class="seat">
                   <view class="seat-face">
-                    <PlayerAvatar :src="vm.seatProfile(1).avatar" image-class="seat-avatar">
-                      <view class="seat-initial" aria-hidden="true">{{ seatInitial(1) }}</view>
+                    <PlayerAvatar :src="vm.seatProfile(vm.hostColor).avatar" image-class="seat-avatar">
+                      <view class="seat-initial" :class="{ white: vm.hostColor === 2 }" aria-hidden="true">{{ seatInitial(vm.hostColor) }}</view>
                     </PlayerAvatar>
-                    <view class="seat-badge" aria-hidden="true" />
+                    <view class="seat-badge" :class="{ white: vm.hostColor === 2 }" aria-hidden="true" />
                   </view>
-                  <text class="strong">{{ vm.seatProfile(1).name || (roomHost ? '你' : '好友') }}</text>
-                  <text class="small-text">执黑 · 房主{{ vm.myColor === 1 && vm.seatProfile(1).name ? ' · 你' : '' }}</text>
+                  <text class="strong">{{ roomPlayerName(vm.hostColor) }}</text>
+                  <text class="small-text">{{ seatColors[vm.hostColor - 1].label }} · 房主{{ roomHost && vm.seatProfile(vm.hostColor).name ? ' · 你' : '' }}</text>
                 </view>
                 <view class="seat-divider" />
                 <view class="seat" :class="{ waiting: !roomGuest }">
                   <view class="seat-face">
-                    <PlayerAvatar :src="roomGuest ? vm.seatProfile(2).avatar : ''" image-class="seat-avatar">
-                      <view v-if="roomGuest" class="seat-initial white" aria-hidden="true">{{ seatInitial(2) }}</view>
-                      <view v-else class="stone white" />
+                    <PlayerAvatar :src="roomGuest ? vm.seatProfile(vm.guestColor).avatar : ''" image-class="seat-avatar">
+                      <view v-if="roomGuest" class="seat-initial" :class="{ white: vm.guestColor === 2 }" aria-hidden="true">{{ seatInitial(vm.guestColor) }}</view>
+                      <view v-else class="stone" />
                     </PlayerAvatar>
-                    <view v-if="roomGuest" class="seat-badge white" aria-hidden="true" />
+                    <view v-if="roomGuest" class="seat-badge" :class="{ white: vm.guestColor === 2 }" aria-hidden="true" />
                   </view>
-                  <text class="strong">{{ roomGuest ? (vm.seatProfile(2).name || (roomHost ? '好友' : '你')) : (roomHost ? '好友' : '你') }}</text>
-                  <text class="small-text">{{ roomGuest ? (vm.myColor === 2 ? (vm.seatProfile(2).name ? '执白 · 你' : '执白 · 已入座') : '执白 · 好友') : '执白 · 等待入座' }}</text>
+                  <text class="strong">{{ roomGuest ? roomPlayerName(vm.guestColor) : '好友' }}</text>
+                  <text class="small-text">{{ seatColors[vm.guestColor - 1].label }}{{ !roomGuest ? ' · 等待入座' : !roomHost && vm.seatProfile(vm.guestColor).name ? ' · 你' : '' }}</text>
                 </view>
+              </view>
+              <view v-if="vm.canChangeColor" class="room-color-row" data-od-id="room-color-controls">
+                <view>
+                  <text class="strong">{{ roomGuest ? '交换棋色' : '房主棋色' }}</text>
+                  <text v-if="roomGuest" class="small-text">需对方确认</text>
+                </view>
+                <view v-if="!roomGuest" class="room-color-options" aria-label="选择房主棋色">
+                  <button v-for="choice in seatColors" :key="choice.color" role="button" hover-class="none" class="room-color-option"
+                    :class="{ selected: vm.hostColor === choice.color }" :aria-pressed="vm.hostColor === choice.color" :disabled="s.busy"
+                    :data-od-id="`room-pick-color-${choice.color}`" @click="vm.setRoomColor(choice.color)">
+                    <view class="room-color-stone" :class="{ white: choice.color === 2 }" aria-hidden="true" />
+                    <text>{{ choice.label }}</text>
+                  </button>
+                </view>
+                <button v-else-if="vm.swapRequest === 'incoming'" role="button" hover-class="none" class="room-color-option selected" data-od-id="room-review-swap" @click="vm.reviewSwap">查看请求</button>
+                <button v-else-if="vm.swapRequest === 'outgoing'" role="button" hover-class="none" class="room-color-option" :disabled="s.busy" data-od-id="room-withdraw-swap" @click="vm.withdrawSwap">撤回请求</button>
+                <button v-else role="button" hover-class="none" class="room-color-option" :disabled="s.busy || !vm.peerConnected" data-od-id="room-request-swap" @click="vm.requestSwap">请求换色</button>
               </view>
               <button v-if="needsProfileHint" role="button" tabindex="0" hover-class="none" class="room-profile-cta" aria-label="设置棋手名片" data-od-id="room-profile-hint" @click="onSettings">
                 <AppIcon name="friends" :size="13" />
                 <text class="cta-copy">{{ native ? vm.avatarLocalOnly ? '重新上传头像' : '设置昵称与头像' : '设置棋手昵称' }}</text>
                 <AppIcon name="arrow" :size="12" />
               </button>
-              <view class="room-status" aria-live="polite"><view class="status-dot" :class="{ wait: !roomGuest || s.connection === 'reconnecting' }" /><text>{{ vm.roomStatus }}</text></view>
+              <view class="room-status" aria-live="polite"><view class="status-dot" :class="{ wait: !roomGuest || s.connection === 'reconnecting' || s.creatingRoom }" /><text>{{ vm.roomStatus }}</text></view>
               <view class="room-actions">
-                <button role="button" :tabindex="s.busy || roomHost && roomGuest && !vm.peerConnected ? -1 : 0" hover-class="none" class="btn primary"
-                  data-od-id="room-wechat-invite" :disabled="s.busy || roomHost && roomGuest && !vm.peerConnected" @click="vm.roomMain">
+                <button role="button" :tabindex="vm.roomMainDisabled ? -1 : 0" hover-class="none" class="btn primary"
+                  data-od-id="room-wechat-invite" :disabled="vm.roomMainDisabled" @click="vm.roomMain">
                   <AppIcon :name="roomNeedsAction ? 'board' : 'share'" tone="ivory" /><text>{{ vm.roomMainLabel }}</text>
                 </button>
-                <button role="button" tabindex="0" hover-class="none" class="btn secondary" data-od-id="copy-room-invite" @click="action('copy-room')">复制房间邀请</button>
+                <button role="button" :tabindex="s.busy || !s.room ? -1 : 0" hover-class="none" class="btn secondary" :disabled="s.busy || !s.room" data-od-id="copy-room-invite" @click="action('copy-room')">{{ s.copied ? '已复制房间邀请' : '复制房间邀请' }}</button>
                 <!-- #ifdef H5 -->
                 <button role="button" tabindex="0" hover-class="none" v-if="roomHost && !roomGuest" class="text-btn" data-od-id="open-local-peer" @click="vm.openPeer(s.room!.code)">在另一窗口加入<AppIcon name="arrow" :size="14" /></button>
                 <!-- #endif -->
               </view>
               <!-- #ifdef MP-WEIXIN -->
-              <view v-if="!needsProfileHint || !shortScreen" class="room-note"><text class="b">把棋桌，捎给那位老友。</text><view>好友入座后，由执黑的房主开始这一局。</view></view>
+              <view class="room-note">好友入座后，由房主开始这一局</view>
               <!-- #endif -->
               <!-- #ifndef MP-WEIXIN -->
               <view v-if="!needsProfileHint || !shortScreen" class="room-note"><text class="b">邀位好友，各执一色。</text><view>可在另一窗口入座，也可将邀请链接捎给同一网络下的好友。</view></view>
@@ -393,13 +608,13 @@ onBeforeUnmount(() => {
             <view id="screen-result" v-show="s.screen === 'result' || s.leaving === 'result'" :inert="s.screen !== 'result' || undefined" tabindex="-1" class="screen pad" :class="{ active: s.screen === 'result', leaving: s.leaving === 'result' }" aria-label="对局结算" data-od-id="result-screen">
               <template v-if="current">
                 <view class="section-line" style="padding:2px 0 13px"><text class="text">一局终了 · 落子成谱</text><text class="text">{{ vm.dateLabel(current.at) }}</text></view>
-                <view class="scorecard" data-od-id="result-scorecard">
+                <view class="scorecard" :class="{ 'scorecard-resign': current.reason === 'resign' }" data-od-id="result-scorecard">
                   <view class="scorecard-header"><text class="serif">翻盘棋 · 本局棋谱</text><view class="stamp">{{ vm.recordLabel(current) }}</view></view>
                   <view class="h1 result-title" data-od-id="result-title">{{ resultTitle }}</view>
                   <view class="result-scores"><view><text class="b" :key="`result-black-${current.black}`">{{ current.black }}</text><text class="small-text">黑棋{{ current.mode !== 'local' && current.myColor === 1 ? ' · 你' : '' }}</text></view><text class="quiet">:</text><view><text class="b" :key="`result-white-${current.white}`">{{ current.white }}</text><text class="small-text">白棋{{ current.mode !== 'local' && current.myColor === 2 ? ' · 你' : '' }}</text></view></view>
                   <ChessBoard :board="resultBoard" kind="result" :effects="false" />
-                  <view class="result-meta"><text>{{ current.history.length }} 手落子</text><text>{{ current.variant === 'skills' ? `发动技能 ${current.skills} 次` : '经典黑白' }}</text><text>{{ vm.reasonLabel(current) }}</text></view>
-                  <view class="result-foot">{{ current.reason === 'resign' ? '此局以认输结束，比分为结束时的实盘棋子数。' : '这一局的黑白，留给下一次相逢。' }}</view>
+                  <view class="result-meta"><text>{{ current.history.length }} 手落子</text><text class="result-meta-center">{{ current.variant === 'skills' ? `发动技能 ${current.skills} 次` : '经典黑白' }}</text><text class="result-meta-end">{{ vm.reasonLabel(current) }}</text></view>
+                  <view class="result-foot">{{ current.reason === 'resign' ? '比分为认输时的实盘棋子数，不决定胜负。' : '这一局的黑白，留给下一次相逢。' }}</view>
                 </view>
                 <button role="button" tabindex="0" hover-class="none" class="btn primary" data-od-id="share-result" @click="action('share-result')">分享这一局<AppIcon end tone="ivory" name="share" /></button>
                 <view class="two-actions"><button role="button" :tabindex="(guestWaitingRematch || s.busy) ? -1 : 0" hover-class="none" class="btn secondary" :disabled="guestWaitingRematch || s.busy" data-od-id="result-play-again" @click="action('again')">{{ guestWaitingRematch ? '等待房主开局' : '再来一局' }}</button><button role="button" tabindex="0" hover-class="none" class="btn secondary" data-od-id="result-review" @click="action('review')">逐手回看</button></view>
@@ -418,7 +633,7 @@ onBeforeUnmount(() => {
             <view id="screen-chapters" v-show="s.screen === 'chapters' || s.leaving === 'chapters'" :inert="s.screen !== 'chapters' || undefined" tabindex="-1" class="screen pad" :class="{ active: s.screen === 'chapters', leaving: s.leaving === 'chapters' }" aria-label="章节练习" data-od-id="chapter-route-screen">
               <view class="page-intro"><view class="eyebrow">翻盘入门 · 三章棋谱</view><view class="h1" data-od-id="chapters-title">棋路，一步步来。</view><view class="p">从夹住第一枚棋子，到守住最后一个角。</view></view>
               <view role="list" class="chapter-list"><view role="listitem" v-for="(item, index) in vm.CHAPTERS" :key="item.name" class="list-item"><button role="button" tabindex="0" hover-class="none" class="chapter-card" :aria-disabled="index > 0 && !s.chaptersDone.includes(index - 1)" :data-od-id="`chapter-${index + 1}`" @click="startChapter(index)"><text class="text">{{ item.numeral }}</text><view><text class="strong">{{ item.name }}</text><text v-if="s.chaptersDone.includes(index)" class="chapter-done">已完成</text><text class="p">{{ index > 0 && !s.chaptersDone.includes(index - 1) ? '完成上一章后开启。' : item.description }}</text></view><AppIcon :name="index > 0 && !s.chaptersDone.includes(index - 1) ? 'lock' : 'chevron'" tone="muted" :size="17" /></button></view></view>
-              <button role="button" tabindex="0" hover-class="none" class="text-btn" style="width:100%;margin-top:15px" @click="action('rules')">先读一页对弈规则<AppIcon name="arrow" :size="15" /></button>
+              <button role="button" tabindex="0" hover-class="none" class="text-btn chapter-rules" @click="action('rules')">先读一页对弈规则<AppIcon name="arrow" :size="15" /></button>
             </view>
           </view>
         </scroll-view>
@@ -434,8 +649,12 @@ onBeforeUnmount(() => {
             <AppIcon :name="tab.icon" :tone="s.screen === tab.screen ? 'felt' : 'muted'" :class="{ 'tap-tab': s.tap === `tab-${tab.screen}` }" /><text>{{ tab.label }}</text>
           </button>
         </view>
-        <GameSheets :vm="model" />
-        <view class="toast" :class="{ visible: !!noticeLabel }" role="status" aria-live="polite">{{ noticeLabel }}</view>
+        <GameSheets :vm="model">
+          <!-- #ifdef MP-WEIXIN -->
+          <button v-if="s.sheet === 'share-room' || s.sheet === 'share-result'" role="button" tabindex="0" hover-class="none" class="btn primary" open-type="share" data-od-id="sheet-native-share"><AppIcon name="share" tone="ivory" :size="18" />{{ s.sheet === 'share-result' ? '分享这一局' : '邀请微信好友' }}</button>
+          <!-- #endif -->
+        </GameSheets>
+        <view class="toast" :class="{ visible: !!noticeLabel, 'toast-above-nav': vm.isTabScreen }" role="status" aria-live="polite">{{ noticeLabel }}</view>
         <!-- #ifdef H5 -->
         <view class="home-indicator" aria-hidden="true" />
         <!-- #endif -->

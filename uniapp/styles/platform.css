@@ -1,6 +1,6 @@
 /* The imported design stays untouched; only platform differences live here. */
 html, body, #app, page { width: 100%; height: 100%; min-height: 100%; margin: 0; padding: 0; }
-body { background: #e9e3d4; }
+body { background: #F3F4F7; }
 page, #app, .reversi-app { overflow: hidden; }
 .reversi-app { width: 100%; height: 100vh; height: 100dvh; min-height: 0; }
 .desk { height: 100vh; height: 100dvh; min-height: 0; }
@@ -24,7 +24,7 @@ image { vertical-align: middle; }
 .screen .h1, .screen .h2, .screen .h3, .screen .p { display: block; }
 .line-break { display: block; height: 0; }
 [aria-disabled="true"] { cursor: default; }
-.result-board, .replay-board, .skill-demo, .energy-pips, .record-summary,
+.result-board, .replay-board, .skill-demo, .energy-pips, .record-summary, .home-hub,
 .replay-log, .replay-range, .room-code, .digit-boxes { min-width: 0; }
 /* Keep the title centered around WeChat's actual capsule, with no second capsule. */
 .native-phone .topbar {
@@ -34,7 +34,6 @@ image { vertical-align: middle; }
   min-height: var(--native-header);
   grid-template-columns: var(--native-capsule-right) 1fr var(--native-capsule-right);
 }
-.native-phone .board-frame { width: min(100%, max(220px, calc(var(--phone-h) - 349px - var(--native-top) - env(safe-area-inset-bottom, 0px)))); }
 /* hover-class gives native touch controls the source design's pressed preview. */
 .reversi-app .cell.legal.cell-pressed::after {
   transform: scale(1.45);
@@ -46,11 +45,17 @@ image { vertical-align: middle; }
 }
 /* WeChat uses a pixel window height supplied by getWindowInfo. */
 /* #ifdef MP-WEIXIN */
-.native-phone { height: var(--phone-h); width: 100%; border: 0; border-radius: 0; box-shadow: none; }
-.reversi-app .native-phone { --game-chrome-top: calc(var(--native-top) + var(--native-header)); }
-.reversi-app .native-phone .toast { top: calc(var(--native-top) + var(--native-header) + 8px); }
+.reversi-app.native-app .desk { display: block; width: 100%; }
+.reversi-app.native-app .desk:before, .reversi-app.native-app .margin-note { display: none; }
+.reversi-app .native-phone { height: var(--phone-h); width: 100%; border: 0; border-radius: 0; box-shadow: none; }
+.reversi-app .phone.native-phone { --game-chrome-top: calc(var(--native-top) + var(--native-header)); }
+.reversi-app .native-phone .toast { top: calc(var(--native-top) + var(--native-header) + 8px); bottom: auto; }
 .reversi-app .native-phone .keypad button:focus { outline: none; }
 .native-phone .viewport { height: 0; padding-bottom: 0; }
+.reversi-app .native-phone .room-intro { padding-bottom: 14px; }
+.reversi-app .native-phone .room-paper { padding-block: 15px; }
+.reversi-app .native-phone .seats { padding-block: 22px 16px; }
+.reversi-app .native-phone .room-status { padding-bottom: 12px; }
 .reversi-app,
 .reversi-app::before,
 .reversi-app::after,
@@ -77,6 +82,68 @@ image { vertical-align: middle; }
 .reversi-app .cell.legal:active::after,
 .reversi-app .cell.legal.cell-pressed::after {
   transform: none !important;
+}
+.reversi-app .viewport .screen-stack.tab-reveal .screen.active,
+.reversi-app #screen-room.active {
+  animation: wx-screen-reveal 180ms ease-out both !important;
+}
+.reversi-app .room-code-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  height: 1.3em;
+  margin-left: -.17em;
+}
+.reversi-app .room-code-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: .35;
+  animation: wx-room-dot 1.1s ease-in-out var(--dot-delay) infinite both !important;
+}
+.reversi-app .room-code-value {
+  animation: wx-screen-reveal 220ms ease-out both !important;
+}
+.reversi-app .native-phone .sheet-overlay .sheet {
+  border-color: #cec4b1;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .88), 0 22px 56px rgba(15, 25, 18, .27), 0 5px 16px rgba(15, 25, 18, .15);
+  animation: wx-sheet-reveal 175ms cubic-bezier(.2, .75, .25, 1) both !important;
+}
+.reversi-app .native-phone .sheet-overlay.sheet-dismissing {
+  pointer-events: none;
+}
+.reversi-app .native-phone .sheet-overlay.sheet-dismissing .sheet {
+  animation: wx-sheet-dismiss 140ms ease-in both !important;
+}
+@keyframes wx-screen-reveal {
+  from { opacity: .45; }
+  to { opacity: 1; }
+}
+@keyframes wx-room-dot {
+  0%, 64%, 100% { opacity: .28; transform: scale(.75); }
+  30% { opacity: 1; transform: scale(1); }
+}
+@keyframes wx-sheet-reveal {
+  from { opacity: 0; transform: scale(.985); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes wx-sheet-dismiss {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(.985); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reversi-app .viewport .screen-stack.tab-reveal .screen.active,
+  .reversi-app #screen-room.active,
+  .reversi-app .room-code-dot,
+  .reversi-app .room-code-value,
+  .reversi-app .native-phone .sheet-overlay .sheet {
+    animation: none !important;
+  }
+  .reversi-app .native-phone .sheet-overlay.sheet-dismissing {
+    visibility: hidden;
+  }
 }
 /* #endif */
 /* Container-query fallbacks keep the 320px native layout equivalent. */
@@ -109,4 +176,683 @@ image { vertical-align: middle; }
     scroll-behavior: auto !important;
     transition-duration: .01ms !important;
   }
+}
+
+.reversi-app .phone {
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --match-height: calc(var(--phone-h) - var(--game-chrome-top));
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+}
+
+.reversi-app .native-phone .bottom-nav {
+  padding-bottom: var(--safe-bottom);
+}
+
+.reversi-app .native-phone .mode-dock {
+  padding-bottom: calc(8px + var(--safe-bottom));
+}
+
+.reversi-app .native-phone .sheet-overlay {
+  padding-top: max(14px, var(--native-top));
+  padding-bottom: max(14px, var(--safe-bottom));
+}
+
+.reversi-app .sheet-overlay {
+  padding-left: max(14px, var(--safe-left));
+  padding-right: max(14px, var(--safe-right));
+}
+
+.reversi-app .native-phone #screen-game .match {
+  max-width: 820px;
+  margin-inline: auto;
+  padding-bottom: max(8px, var(--safe-bottom));
+}
+
+.reversi-app .native-phone #screen-game .board-frame {
+  width: min(100%, 480px, max(192px, calc(var(--match-height) - max(8px, var(--safe-bottom)) - 324px)));
+}
+
+.reversi-app .phone .toast.toast-above-nav {
+  top: auto;
+  bottom: calc(80px + var(--safe-bottom));
+}
+
+.reversi-app .chapter-rules {
+  width: 100%;
+  margin-top: 15px;
+}
+
+@media (min-width: 601px) and (min-height: 561px) {
+  .reversi-app .native-phone .screen.pad,
+  .reversi-app .native-phone .home {
+    max-width: 560px;
+    margin-inline: auto;
+  }
+}
+
+@media (min-height: 760px) and (max-width: 600px) {
+  .reversi-app .home .intro {
+    padding-block: 12px 10px;
+  }
+
+  .reversi-app .home .home-hub .chapter-link {
+    min-height: 60px;
+    padding-block: 10px;
+  }
+}
+
+@media (max-height: 560px) and (orientation: portrait) {
+  .reversi-app #screen-game .match,
+  .reversi-app .native-phone #screen-game .match {
+    padding: 6px 12px max(6px, var(--safe-bottom));
+    gap: 4px;
+  }
+
+  .reversi-app #screen-game .board-frame,
+  .reversi-app .native-phone #screen-game .board-frame {
+    width: min(100%, max(158px, calc(var(--match-height) - var(--safe-bottom) - 242px)));
+  }
+
+  .reversi-app #screen-game .board-caption {
+    display: none;
+  }
+
+  .reversi-app #screen-game .game-toast {
+    margin: 0;
+    min-height: 0;
+    line-height: 1.4;
+  }
+
+  .reversi-app #screen-game .match-controls {
+    gap: 5px;
+  }
+
+  .reversi-app #screen-game .players {
+    gap: 7px;
+  }
+
+  .reversi-app #screen-game .player {
+    padding-block: 2px;
+  }
+
+  .reversi-app #screen-join {
+    padding-block: 8px 12px;
+  }
+
+  .reversi-app #screen-join .page-intro {
+    padding-block: 8px;
+  }
+
+  .reversi-app #screen-join .page-intro .h1 {
+    font-size: 21px;
+  }
+
+  .reversi-app #screen-join .line-break {
+    display: inline;
+  }
+
+  .reversi-app #screen-join .join-digits {
+    margin: 4px 0 3px;
+  }
+
+  .reversi-app #screen-join .keypad {
+    margin: 4px 0 6px;
+  }
+
+  .reversi-app #screen-join .page-intro .eyebrow,
+  .reversi-app #screen-join > .help-copy {
+    display: none;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 560px) and (min-width: 560px) {
+  .reversi-app .desk {
+    display: block;
+    width: 100%;
+    height: 100vh;
+    height: 100dvh;
+  }
+
+  .reversi-app .desk:before,
+  .reversi-app .margin-note,
+  .reversi-app .statusbar,
+  .reversi-app .home-indicator {
+    display: none;
+  }
+
+  .reversi-app .phone {
+    --phone-h: 100vh;
+    --phone-h: 100dvh;
+    --game-chrome-top: calc(44px + env(safe-area-inset-top, 0px));
+    width: 100%;
+    height: var(--phone-h);
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .reversi-app .topbar {
+    height: var(--game-chrome-top);
+    min-height: var(--game-chrome-top);
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+
+  .reversi-app .native-phone .topbar {
+    height: var(--native-header);
+    min-height: var(--native-header);
+    padding-top: 0;
+  }
+
+  .reversi-app .viewport {
+    padding-bottom: 0;
+  }
+
+  .reversi-app .bottom-nav {
+    min-height: 44px;
+    padding-bottom: var(--safe-bottom);
+  }
+
+  .reversi-app .bottom-nav button {
+    min-height: 44px;
+    flex-direction: row;
+    gap: 6px;
+    padding: 0;
+  }
+
+  .reversi-app .screen.pad {
+    max-width: 860px;
+    margin-inline: auto;
+    padding-block: 8px 14px;
+  }
+
+  .reversi-app .home {
+    max-width: 880px;
+    margin-inline: auto;
+    padding-top: 8px;
+  }
+
+  .reversi-app #screen-home.active {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 12px;
+    row-gap: 6px;
+    align-items: start;
+  }
+
+  .reversi-app .home > .section-line,
+  .reversi-app .home > .intro {
+    grid-column: 1 / -1;
+  }
+
+  .reversi-app .home > .intro {
+    padding-block: 0 4px;
+  }
+
+  .reversi-app .home > .home-poster {
+    grid-column: 1;
+    grid-row: 3 / 5;
+    align-self: center;
+  }
+
+  .reversi-app .home > .btn.primary {
+    grid-column: 2;
+    grid-row: 3;
+    margin: 0;
+  }
+
+  .reversi-app .home > .friend-links {
+    grid-column: 2;
+    grid-row: 4;
+    margin: 0;
+  }
+
+  .reversi-app .home > .home-hub {
+    grid-column: 3;
+    grid-row: 3 / 5;
+    margin: 0;
+  }
+
+  .reversi-app .home .home-hub .record-summary {
+    padding: 6px 10px;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) 16px;
+  }
+
+  .reversi-app .home .home-hub .chapter-link {
+    margin: 0;
+    min-height: 44px;
+    padding: 6px 10px;
+    grid-template-columns: 28px minmax(0, 1fr) 16px;
+    gap: 8px;
+  }
+
+  .reversi-app .home .home-hub .chapter-no {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+  }
+
+  .reversi-app .home .home-hub .home-hub-divider {
+    margin: 0 10px;
+  }
+
+  .reversi-app .home .home-hub .home-hub-arrow {
+    width: 16px;
+    height: 16px;
+  }
+
+  .reversi-app .home .table-scene {
+    width: 100%;
+  }
+
+  .reversi-app .home .photo-caption,
+  .reversi-app .home .stamp {
+    display: none;
+  }
+
+  .reversi-app .home-title {
+    font-size: 23px;
+    line-height: 1.3;
+  }
+
+  .reversi-app .home-title .line-break,
+  .reversi-app .page-intro .line-break {
+    display: inline;
+  }
+
+  .reversi-app .home .friend-links .text-btn {
+    min-width: 0;
+    padding-inline: 4px;
+    font-size: 12px;
+  }
+
+  .reversi-app .page-intro {
+    padding-block: 4px 10px;
+  }
+
+  .reversi-app .page-intro .h1 {
+    font-size: 22px;
+  }
+
+  .reversi-app .page-intro .p {
+    font-size: 12px;
+    margin-top: 4px;
+  }
+
+  .reversi-app #screen-modes.active,
+  .reversi-app #screen-join.active,
+  .reversi-app #screen-records.active,
+  .reversi-app #screen-chapters.active {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 16px;
+    align-items: start;
+  }
+
+  .reversi-app #screen-modes > .page-intro {
+    grid-column: 1 / -1;
+  }
+
+  .reversi-app #screen-modes .page-intro .eyebrow {
+    display: none;
+  }
+
+  .reversi-app #screen-modes .mode-list {
+    grid-column: 1;
+    grid-row: 2 / 6;
+  }
+
+  .reversi-app #screen-modes > .difficulty-block,
+  .reversi-app #screen-modes > .field-label,
+  .reversi-app #screen-modes > .segmented,
+  .reversi-app #screen-modes > .help-copy {
+    grid-column: 2;
+  }
+
+  .reversi-app #screen-modes .field-label {
+    margin: 0 0 3px;
+  }
+
+  .reversi-app #screen-modes .mode-option {
+    min-height: 51px;
+    padding-block: 5px;
+  }
+
+  .reversi-app .mode-dock {
+    flex-direction: row;
+    justify-content: center;
+    gap: 12px;
+  }
+
+  .reversi-app .mode-dock .btn,
+  .reversi-app .mode-dock .text-btn {
+    width: min(48%, 294px);
+    min-height: 44px;
+  }
+
+  .reversi-app #screen-join > .page-intro,
+  .reversi-app #screen-join > .join-digits,
+  .reversi-app #screen-join > .join-status,
+  .reversi-app #screen-join > .btn.primary {
+    grid-column: 1;
+  }
+
+  .reversi-app #screen-join .join-digits {
+    margin-top: 4px;
+    height: 46px;
+  }
+
+  .reversi-app #screen-join .keypad {
+    grid-column: 2;
+    grid-row: 1 / 5;
+    gap: 5px;
+    margin: 0;
+  }
+
+  .reversi-app #screen-join > .help-copy {
+    display: none;
+  }
+
+  .reversi-app #screen-records .empty-state {
+    padding: 8px 6px 0;
+  }
+
+  .reversi-app #screen-records .empty-stones {
+    margin-bottom: 12px;
+  }
+
+  .reversi-app #screen-records .empty-state .p {
+    margin: 8px 0 14px;
+  }
+
+  .reversi-app #screen-chapters .chapter-list {
+    grid-column: 2;
+    grid-row: 1 / 3;
+    margin: 0;
+  }
+
+  .reversi-app #screen-chapters .chapter-card {
+    min-height: 52px;
+    padding: 6px 10px;
+    grid-template-columns: 32px minmax(0, 1fr) 16px;
+    gap: 7px;
+  }
+
+  .reversi-app #screen-chapters .chapter-card > .text {
+    width: 32px;
+    height: 32px;
+  }
+
+  .reversi-app #screen-skill-center.active {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .reversi-app #screen-skill-center .page-intro {
+    grid-column: 1 / -1;
+  }
+
+  .reversi-app #screen-skill-center .skill-lesson {
+    display: flex;
+    flex-direction: column;
+    padding: 10px;
+    margin-bottom: 0;
+  }
+
+  .reversi-app #screen-skill-center .skill-lesson-actions {
+    margin-top: auto;
+    padding-top: 8px;
+    flex-wrap: wrap;
+  }
+
+  .reversi-app #screen-skill-center .skill-lesson-actions .btn {
+    flex: 1 1 96px;
+  }
+
+  .reversi-app .skill-practice.active {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+    align-content: start;
+    gap: 8px 16px;
+  }
+
+  .reversi-app .skill-practice > .board-frame {
+    grid-column: 1;
+    grid-row: 1 / 5;
+    width: min(100%, max(156px, calc(var(--match-height) - var(--safe-bottom) - 40px)));
+  }
+
+  .reversi-app .skill-practice-intro,
+  .reversi-app .skill-practice-guide,
+  .reversi-app .skill-practice-energy,
+  .reversi-app .skill-practice > .btn,
+  .reversi-app .skill-practice-complete {
+    grid-column: 2;
+    margin: 0;
+  }
+
+  .reversi-app #screen-game .match {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(220px, 38%);
+    grid-template-rows: auto auto minmax(min-content, 1fr) auto;
+    grid-template-areas:
+      "players controls"
+      "turn controls"
+      "board controls"
+      "caption controls";
+    align-items: start;
+    column-gap: 16px;
+    row-gap: 4px;
+    min-height: var(--match-height);
+    padding: 6px 14px max(8px, var(--safe-bottom));
+  }
+
+  .reversi-app .native-phone #screen-game .match {
+    max-width: 1000px;
+  }
+
+  .reversi-app #screen-game .players { grid-area: players; }
+  .reversi-app #screen-game .turn-line { grid-area: turn; }
+  .reversi-app #screen-game .board-caption { grid-area: caption; }
+
+  .reversi-app #screen-game .board-frame,
+  .reversi-app .native-phone #screen-game .board-frame {
+    grid-area: board;
+    width: min(100%, max(156px, calc(var(--match-height) - var(--safe-bottom) - 104px)));
+    align-self: center;
+  }
+
+  .reversi-app #screen-game .match-controls {
+    grid-area: controls;
+    margin-top: 0;
+    align-self: stretch;
+    gap: 6px;
+  }
+
+  .reversi-app #screen-game .game-tools {
+    margin-top: auto;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .reversi-app #screen-game .game-tools .text-btn {
+    min-height: 44px;
+    flex-direction: row;
+    gap: 6px;
+    padding-inline: 6px;
+  }
+
+  .reversi-app .sheet-overlay .sheet {
+    max-width: 520px;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 320px) and (min-width: 560px) {
+  .reversi-app .home .section-line,
+  .reversi-app #screen-records .empty-stones,
+  .reversi-app #screen-modes .page-intro,
+  .reversi-app #screen-join .page-intro .eyebrow,
+  .reversi-app #screen-game .board-caption {
+    display: none;
+  }
+
+  .reversi-app .home .home-hub .record-summary,
+  .reversi-app .home .home-hub .chapter-link {
+    padding-block: 4px;
+  }
+
+  .reversi-app #screen-modes .mode-list {
+    grid-row: 1 / 5;
+  }
+
+  .reversi-app #screen-game .match-controls {
+    gap: 4px;
+  }
+
+  .reversi-app #screen-game .energy-row {
+    padding-block: 4px;
+  }
+
+  .reversi-app #screen-game .game-toast {
+    margin-block: 0;
+    min-height: 0;
+  }
+}
+
+@media (max-width: 340px) {
+  .reversi-app .native-phone .topbar {
+    grid-template-columns: min(25%, var(--native-capsule-right)) minmax(0, 1fr) var(--native-capsule-right);
+  }
+
+  .reversi-app .players {
+    grid-template-columns: minmax(0, 1fr) 26px minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .reversi-app .player {
+    grid-template-columns: 24px minmax(0, 1fr);
+    gap: 6px;
+  }
+
+  .reversi-app .player.right {
+    grid-template-columns: minmax(0, 1fr) 24px;
+  }
+
+  .reversi-app .player .stone,
+  .reversi-app .player .player-avatar {
+    width: 22px;
+    height: 22px;
+  }
+
+  .reversi-app .player-name {
+    font-size: 11px;
+    min-width: 0;
+  }
+
+  .reversi-app .player-name .small-text {
+    font-size: 9px;
+  }
+
+  .reversi-app .player-score {
+    font-size: 20px;
+  }
+
+  .reversi-app .player.left .player-name {
+    padding-right: 20px;
+  }
+
+  .reversi-app .player.right .player-name {
+    padding-left: 20px;
+  }
+
+  .reversi-app .vs {
+    font-size: 10px;
+  }
+
+  .reversi-app .nav-title {
+    font-size: 16px;
+  }
+
+  .reversi-app .home-title {
+    font-size: 25px;
+  }
+
+  .reversi-app .page-intro .h1 {
+    font-size: 23px;
+  }
+
+  .reversi-app .btn {
+    font-size: 13px;
+    padding-inline: 12px;
+  }
+
+  .reversi-app .friend-links .text-btn {
+    font-size: 12px;
+  }
+
+  .reversi-app .home .home-hub .record-summary {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) 18px;
+    padding-inline: 10px;
+  }
+
+  .reversi-app .record-summary .b {
+    font-size: 18px;
+  }
+
+  .reversi-app .home .home-hub .chapter-link {
+    grid-template-columns: 32px minmax(0, 1fr) 18px;
+    gap: 9px;
+    padding-inline: 10px;
+  }
+
+  .reversi-app .home .home-hub .chapter-no {
+    width: 32px;
+    height: 32px;
+  }
+
+  .reversi-app .home .home-hub .home-hub-divider {
+    margin: 0 10px;
+  }
+
+  .reversi-app .home .home-hub .home-hub-arrow {
+    width: 18px;
+    height: 18px;
+  }
+
+  .reversi-app .chapter-link .strong {
+    font-size: 14px;
+  }
+
+  .reversi-app .chapter-link .small-text {
+    font-size: 10px;
+  }
+
+  .reversi-app .digit-boxes {
+    gap: 5px;
+  }
+
+  .reversi-app .digit-boxes .text {
+    font-size: 22px;
+  }
+
+  .reversi-app .keypad button {
+    font-size: 21px;
+  }
+
+  .reversi-app .room-code {
+    font-size: 28px;
+  }
+
+  .reversi-app .game-tools {
+    gap: 4px;
+  }
+
+  .reversi-app .game-tools .text-btn {
+    font-size: 11px;
+  }
+
 }

@@ -1,8 +1,34 @@
 import { dispatchRoomAction } from '../../src/net/dispatch';
-import { dispatchFriends } from '../../src/friends/rooms';
+import { dispatchFriends, isValidFriendRequest, syncFriendsFast } from '../../src/friends/rooms';
 import type { FriendRoom } from '../../src/friends/rooms';
 import { ReversiCloudService, RoomDatabaseAdapter, RoomDocument } from '../../src/net/protocol';
 import { UserProgress } from '../../src/net/storage';
+
+const initializedSdks = new WeakSet<object>();
+
+interface DirectCollection {
+  doc?: (id: string) => {
+    get?: () => Promise<{ data?: Record<string, unknown> | null }>;
+    update?: (options: { data: Record<string, unknown> }) => Promise<unknown>;
+  };
+  where?: (query: Record<string, unknown>) => {
+    update: (options: { data: Record<string, unknown> }) => Promise<unknown>;
+  };
+}
+
+function isMissingCollection(error: unknown): boolean {
+  const errCode = (error as { errCode?: number | string } | null)?.errCode;
+  if (errCode === -502005 || errCode === '-502005') return true;
+  const text = error instanceof Error ? error.message : String(error);
+  return /collection not exists|Db or Table not exist|-502005/i.test(text);
+}
+
+async function ensureCollection(db: unknown, name: string): Promise<void> {
+  const createCollection = (db as { createCollection?: (collectionName: string) => Promise<unknown> }).createCollection;
+  if (typeof createCollection === 'function') {
+    try { await createCollection.call(db, name); } catch {}
+  }
+}
 
 interface TransactionStore {
   collection(name: string): {
@@ -12,11 +38,6 @@ interface TransactionStore {
     };
   };
 }
-
-// The SDK retries a transaction when its read set was committed by a competing
-// request (both players sync and move through the same room document). The
-// default of 3 total attempts is easy to exhaust during simultaneous actions.
-const TRANSACTION_ATTEMPTS = 5;
 
 function transactionAdapter(store: TransactionStore): RoomDatabaseAdapter {
   return {
@@ -39,40 +60,40 @@ function transactionAdapter(store: TransactionStore): RoomDatabaseAdapter {
   };
 }
 
-/** Every room mutation runs in a database transaction, including simultaneous joins. */
+/**
+ * Room mutations run in serializable transactions; `sync` heartbeats use a
+ * single-read + throttled field-patch fast path to avoid lock contention.
+ */
 export async function main(event: unknown): Promise<unknown> {
   try {
     const cloud = require('wx-server-sdk');
-    cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
+    if (cloud && typeof cloud === 'object' && !initializedSdks.has(cloud)) {
+      cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
+      initializedSdks.add(cloud);
+    }
     const openId = cloud.getWXContext().OPENID;
     if (typeof openId !== 'string' || !openId.trim()) {
       return { ok: false, error: '无法确认微信身份，请从微信重新进入' };
     }
-    const db = cloud.database({ throwOnNotFound: false });
-    const input = event && typeof event === 'object'
+    const input = event && typeof event === 'object' && !Array.isArray(event)
       ? event as Record<string, unknown>
       : {};
+    if (input.action === 'ping' || (input.action === 'friends' && input.op === 'ping')) {
+      return { ok: true };
+    }
+    if (input.action === 'friends' && !isValidFriendRequest(event)) {
+      return { ok: false, error: '房间请求格式无效' };
+    }
+    const db = cloud.database({ throwOnNotFound: false });
     if (input.action === 'friends') {
-      const isMissingCollection = (error: unknown): boolean =>
-        /collection not exists|Db or Table not exist/i.test(
-          error instanceof Error ? error.message : String(error),
-        );
-      const createFriendRooms = async (): Promise<void> => {
-        const createCollection = (db as unknown as {
-          createCollection?: (name: string) => Promise<unknown>;
-        }).createCollection;
-        if (typeof createCollection === 'function') {
-          try { await createCollection.call(db, 'friendRooms'); } catch {}
-        }
-      };
-      // No pre-flight read: a missing collection is detected by the transaction
-      // below, created once, and the transaction retried. This keeps every poll
-      // to a single round trip (important under the default function timeout).
-      const runFriendsTransaction = () => db.runTransaction(
-        (transaction: TransactionStore) => dispatchFriends({
+      const runFriendsTransaction = () => db.runTransaction((transaction: TransactionStore) =>
+        dispatchFriends({
           async get(code) {
             const result = await transaction.collection('friendRooms').doc(code).get();
-            return (result.data as unknown as FriendRoom | null) ?? null;
+            if (!result.data) return null;
+            const data = { ...result.data };
+            delete data._id;
+            return data as unknown as FriendRoom;
           },
           async set(room) {
             const data = { ...room } as unknown as Record<string, unknown>;
@@ -80,49 +101,67 @@ export async function main(event: unknown): Promise<unknown> {
             await transaction.collection('friendRooms').doc(room.code).set({ data });
           },
         }, event, openId),
-        TRANSACTION_ATTEMPTS,
       );
+      const runFriends = async (): Promise<unknown> => {
+        if (input.op === 'sync' && typeof input.code === 'string') {
+          const collection = db.collection('friendRooms') as unknown as DirectCollection;
+          const docRef = typeof collection?.doc === 'function' ? collection.doc(input.code) : undefined;
+          if (typeof docRef?.get === 'function' && (typeof collection.where === 'function' || typeof docRef.update === 'function')) {
+            const fast = await syncFriendsFast({
+              async get(code) {
+                const ref = code === input.code ? docRef : collection.doc!(code);
+                const snapshot = await ref.get!();
+                if (!snapshot.data) return null;
+                const data = { ...snapshot.data };
+                delete data._id;
+                return data as unknown as FriendRoom;
+              },
+              async patchSeen(code, role, actor, patch) {
+                const data = { ...patch } as Record<string, unknown>;
+                delete data._id;
+                if (typeof collection.where === 'function') {
+                  await collection.where({
+                    _id: code,
+                    [role === 'host' ? 'hostId' : 'guestId']: actor,
+                  }).update({ data });
+                  return;
+                }
+                const ref = code === input.code ? docRef : collection.doc!(code);
+                await ref.update!({ data });
+              },
+            }, event, openId);
+            if (fast !== 'need-transaction') return fast;
+          }
+        }
+        return runFriendsTransaction();
+      };
       try {
-        return await runFriendsTransaction();
+        return await runFriends();
       } catch (error) {
         if (!isMissingCollection(error)) throw error;
-        await createFriendRooms();
-        return await runFriendsTransaction();
+        await ensureCollection(db, 'friendRooms');
+        return await runFriends();
       }
     }
     if (input.action === 'selftest') {
       return await runCloudSelfTest(db, openId);
     }
-    try {
-      const exists = await db.collection('rooms').limit(1).get();
-      void exists;
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      if (/collection not exists|Db or Table not exist/i.test(detail)) {
-        const createCollection = (db as unknown as {
-          createCollection?: (name: string) => Promise<unknown>;
-        }).createCollection;
-        if (typeof createCollection === 'function') {
-          try { await createCollection.call(db, 'rooms'); } catch {}
-        }
-      }
-    }
-    return await db.runTransaction((transaction: TransactionStore) =>
-      dispatchRoomAction(new ReversiCloudService(transactionAdapter(transaction)), event, openId)
+    const runLegacyRoom = () => db.runTransaction((transaction: TransactionStore) =>
+      dispatchRoomAction(new ReversiCloudService(transactionAdapter(transaction)), event, openId),
     );
+    try {
+      return await runLegacyRoom();
+    } catch (error) {
+      if (!isMissingCollection(error)) throw error;
+      await ensureCollection(db, 'rooms');
+      return await runLegacyRoom();
+    }
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    const input = event && typeof event === 'object' ? event as Record<string, unknown> : {};
-    // Keep the raw cause in the cloud-function log; the client only receives the
-    // generic message (and must not show it to players).
-    console.error('[reversiRoom] action failed', input.action, input.op, detail);
     return {
       ok: false,
-      // Friendly even for older clients that still render `error` verbatim.
-      // The technical cause is in `detail` and the cloud-function log.
-      error: '棋桌暂时有点忙，请稍后再试。',
+      error: '云端服务暂不可用，请检查环境、集合和云函数部署状态',
       detail: detail.slice(0, 500),
-      transient: true,
     };
   }
 }

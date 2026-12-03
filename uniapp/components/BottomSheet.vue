@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, watch } from 'vue';
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import AppIcon from './AppIcon.vue';
 defineOptions({ options: { styleIsolation: 'shared', virtualHost: true } });
 const props = withDefaults(defineProps<{
@@ -8,6 +8,23 @@ const props = withDefaults(defineProps<{
 }>(), { kind: 'sheet' });
 const emit = defineEmits<{ close: []; key: [key: string]; footer: [] }>();
 function close() { if (props.open) emit('close'); }
+const rendered = ref(props.open);
+// #ifdef MP-WEIXIN
+let dismissTimer: ReturnType<typeof setTimeout> | undefined;
+// #endif
+watch(() => props.open, open => {
+  // #ifdef MP-WEIXIN
+  clearTimeout(dismissTimer);
+  if (!open && rendered.value) {
+    dismissTimer = setTimeout(() => { rendered.value = false; }, 150);
+    return;
+  }
+  // #endif
+  rendered.value = open;
+});
+// #ifdef MP-WEIXIN
+onBeforeUnmount(() => clearTimeout(dismissTimer));
+// #endif
 // #ifdef H5
 let previousFocus: HTMLElement | null = null;
 let actionSource: HTMLElement | null = null;
@@ -54,7 +71,7 @@ onBeforeUnmount(() => {
 // #endif
 </script>
 <template>
-  <view v-if="open" class="sheet-overlay">
+  <view v-if="rendered" class="sheet-overlay" :class="{ 'sheet-dismissing': !open }" :aria-hidden="!open || undefined">
     <view class="sheet-dismiss" aria-hidden="true" @click="close" />
     <view class="sheet" :class="{ dialog: kind === 'dialog', 'action-sheet': kind === 'actions' }" role="dialog" aria-modal="true"
       :aria-labelledby="kind === 'sheet' ? 'sheet-title' : undefined" :aria-label="kind !== 'sheet' ? title : undefined" data-od-id="interaction-sheet">

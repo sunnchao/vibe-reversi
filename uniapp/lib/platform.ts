@@ -1,4 +1,9 @@
 export interface Preferences { sound: boolean; effects: boolean; vibration: boolean; volume: number }
+// Injected by vite.config.ts from uniapp/manifest.json, the single source of the release version.
+declare const __APP_VERSION__: string | undefined;
+declare const __APP_VERSION_CODE__: string | undefined;
+export const APP_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '';
+export const APP_VERSION_CODE = typeof __APP_VERSION_CODE__ === 'string' ? __APP_VERSION_CODE__ : '';
 export const MOTION_FEEDBACK_AVAILABLE = (() => {
   // #ifndef MP-WEIXIN
   return true;

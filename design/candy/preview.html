@@ -1,0 +1,649 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>雪雾暮蓝 · theme-candy 预览</title>
+
+<!--
+  真实样式直连：这里不手抄任何一条设计规则，五个文件就是 App.vue 的 @import 顺序。
+  theme-candy.css 必须在最后（层叠顺序是这套换肤唯一的取胜手段）。
+  打开方式：cd design/candy && python3 -m http.server 8080 → /preview.html
+-->
+<link rel="stylesheet" href="../../uniapp/styles/controls.css">
+<link rel="stylesheet" href="../../uniapp/styles/design.css">
+<link rel="stylesheet" href="../../uniapp/styles/polish.css">
+<link rel="stylesheet" href="../../uniapp/styles/platform.css">
+<link rel="stylesheet" href="../../uniapp/styles/theme-candy.css">
+
+<style>
+  /* ── 预览页 shim（只补「宿主页面」与「uni-app 自定义标签」的差异，不改任何设计值） ── */
+  html, body { height: auto; }
+  view, scroll-view { display: block; }
+  text { display: inline; }
+  /* AppIcon.vue 的组件内样式，浏览器里拿不到，这里补同一份 */
+  .app-icon { display: inline-block; vertical-align: middle; flex: none; }
+  .app-icon svg { display: block; width: 100%; height: 100%; }
+
+  body {
+    margin: 0;
+    background:
+      radial-gradient(120% 90% at 50% 0%, #F7F8FB 0%, #ECEFF5 55%, #E3E7F0 100%);
+    color: #141D2B;
+    font: 13px/1.5 -apple-system, "PingFang SC", "HarmonyOS Sans SC", "Helvetica Neue", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    min-height: 100dvh;
+  }
+
+  /* ── 顶部说明条（不遮挡手机区域，正常文档流） ── */
+  .pv-bar {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 14px 20px;
+    padding: 10px 18px;
+    background: rgba(255, 255, 255, .88);
+    border-bottom: 1px solid #DDE2EB;
+    backdrop-filter: saturate(120%);
+  }
+  .pv-name {
+    font-weight: 800;
+    font-size: 13px;
+    letter-spacing: -.2px;
+    color: #182B49;
+  }
+  .pv-name b { color: #141D2B; font-weight: 800; }
+  .pv-group { display: flex; align-items: center; gap: 4px; }
+  .pv-group > span {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: .4px;
+    color: #8391A6;
+    margin-right: 2px;
+  }
+  .pv-bar button {
+    font: 600 11px/1 -apple-system, "PingFang SC", sans-serif;
+    letter-spacing: .3px;
+    color: #526075;
+    background: #FFF;
+    border: 1px solid #DDE2EB;
+    border-radius: 999px;
+    padding: 7px 12px;
+    cursor: pointer;
+    transition: background .16s, border-color .16s, color .16s;
+  }
+  .pv-bar button:hover { border-color: #C6CEDB; color: #141D2B; }
+  .pv-bar button.on {
+    background: linear-gradient(180deg, #223A61 0%, #182B49 100%);
+    border-color: #112038;
+    color: #FFF;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .24);
+  }
+  .pv-hint {
+    margin-left: auto;
+    font-size: 10px;
+    letter-spacing: .2px;
+    color: #8391A6;
+  }
+
+  /* ── 画布：390 / 1280 两档宽度 ── */
+  .pv-stage {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    width: 100%;
+    max-width: 1280px;
+    margin: 0 auto;
+    padding: 24px 0 40px;
+  }
+  body[data-canvas="phone"] .pv-stage { max-width: 440px; padding: 22px 0 32px; }
+  body[data-canvas="phone"] .pv-stage > .reversi-app { width: 390px; }
+  body[data-canvas="phone"] .pv-stage > .reversi-app .desk { width: 390px; }
+
+  /* 画布固定高度：不跟着浏览器窗口伸缩，截图可比 */
+  .reversi-app { height: 920px; }
+  .reversi-app .desk { height: 920px; }
+  .reversi-app .phone { --phone-h: 844px; height: 844px; }
+  body[data-canvas="phone"] .reversi-app { height: 892px; }
+  body[data-canvas="phone"] .reversi-app .desk { height: 892px; }
+
+  /* 390 画布模拟「手机窗口」：窗口本身很宽，max-width:1099px / 1900px 那几条断点不会触发，
+     所以把手机端真实生效的三条差异在这里补回来，否则看到的是「桌面外框 + 桌面 chrome」。
+     只影响预览，不影响主题层。 */
+  body[data-canvas="phone"] .reversi-app .desk {
+    display: flex;
+    justify-content: center;
+    gap: 0;
+  }
+  body[data-canvas="phone"] .reversi-app .margin-note,
+  body[data-canvas="phone"] .reversi-app .desk:before,
+  body[data-canvas="phone"] .reversi-app .statusbar,
+  body[data-canvas="phone"] .reversi-app .home-indicator { display: none; }
+  body[data-canvas="phone"] .reversi-app .topbar { height: 44px; min-height: 44px; }
+  body[data-canvas="phone"] .reversi-app .phone {
+    --game-chrome-top: calc(44px + env(safe-area-inset-top, 0px));
+  }
+
+  /* ?shot=1：去掉说明条与留白，让视口就等于手机（截图用，390×844 出图） */
+  body[data-shot] .pv-bar { display: none; }
+  body[data-shot] .pv-stage { padding: 0; max-width: none; }
+  body[data-shot] .reversi-app,
+  body[data-shot] .reversi-app .desk { height: 844px; }
+</style>
+</head>
+<body data-canvas="phone">
+
+<div class="pv-bar">
+  <div class="pv-name"><b>雪雾暮蓝</b> · #F3F4F7 × #182B49</div>
+  <div class="pv-group">
+    <span>屏幕</span>
+    <button data-screen="home" class="on">棋桌</button>
+    <button data-screen="modes">模式</button>
+    <button data-screen="game">对局</button>
+    <button data-screen="result">结算</button>
+    <button data-screen="room">好友房</button>
+  </div>
+  <div class="pv-group">
+    <span>画布</span>
+    <button data-canvas="phone" class="on">390</button>
+    <button data-canvas="desktop">1280</button>
+  </div>
+  <div class="pv-group">
+    <span>叠加</span>
+    <button data-toast="1">toast</button>
+  </div>
+  <div class="pv-hint">样式直连 uniapp/styles/*.css · 真机断点以浏览器窗口为准</div>
+</div>
+
+<div class="pv-stage">
+  <view class="reversi-app">
+    <view class="desk">
+
+      <!-- ── 左手注（仅 ≥1100 宽可见） ── -->
+      <view class="margin-note left">
+        <view class="desktop-folio"><text class="text">黑白棋 · 对弈手册</text><text class="text">〇一</text></view>
+        <view class="desktop-title">翻盘棋</view>
+        <view class="desktop-sub">黑白之间，<text class="line-break">
+</text>总有一手新可能。</view>
+        <view class="desktop-foot">一方棋盘 · 两位棋友<text class="line-break">
+</text>落子有声，输赢有趣。</view>
+      </view>
+
+      <view class="phone" id="phone">
+
+        <!-- 状态栏（H5 桌面壳） -->
+        <view class="statusbar" aria-hidden="true">
+          <text class="status-time">9:41</text>
+          <view class="status-icons">
+            <i data-icon="signal"></i><i data-icon="wifi"></i><i data-icon="battery"></i>
+          </view>
+        </view>
+
+        <!-- 页眉 -->
+        <view class="topbar">
+          <button class="nav-back" aria-label="返回"><i data-icon="back"></i></button>
+          <view class="nav-title">棋桌</view>
+          <view class="capsule" role="group" aria-label="小程序菜单">
+            <button aria-label="更多"><i data-icon="more"></i></button>
+            <view class="i" aria-hidden="true"></view>
+            <button aria-label="收起小程序"><i data-icon="close"></i></button>
+          </view>
+        </view>
+
+        <scroll-view class="viewport">
+          <view class="screen-stack">
+
+            <!-- ═══════════════ 1. 棋桌首页 ═══════════════ -->
+            <view id="screen-home" class="screen home active" tabindex="-1" aria-label="棋桌首页">
+              <view class="section-line"><text class="text">闲时一局 · 好友同乐</text><text class="text">棋桌 / 〇一</text></view>
+              <view class="intro">
+                <view class="h1 home-title">落子有声，<text class="line-break">
+</text>翻盘有你。</view>
+                <view class="stamp">棋友相逢</view>
+              </view>
+              <view class="home-poster">
+                <view class="table-photo">
+                  <view class="table-scene">
+                    <!-- 旧木框实拍与透视棋子层在主题里被隐藏，hero 由纯 CSS 几何棋盘承担 -->
+                    <view class="home-stones" aria-hidden="true"></view>
+                  </view>
+                </view>
+                <view class="photo-caption"><text class="text">一方棋盘，等一位老友。</text><text class="text">8 × 8 · 黑白对弈</text></view>
+              </view>
+              <button class="btn primary">开始一局<i data-icon="arrow" data-class="end"></i></button>
+              <view class="friend-links">
+                <button class="text-btn"><i data-icon="friends"></i>邀请好友</button>
+                <button class="text-btn">输入房间号<i data-icon="arrow"></i></button>
+              </view>
+              <view class="record-summary">
+                <view><text class="b">12</text><text class="text">已下对局</text></view>
+                <view><text class="b">7</text><text class="text">获胜对局</text></view>
+                <view><text class="b">58%</text><text class="text">胜率</text></view>
+                <button class="icon-btn" aria-label="查看我的棋谱"><i data-icon="arrow"></i></button>
+              </view>
+              <button class="chapter-link home-skills">
+                <view class="chapter-no"><i data-icon="energy"></i></view>
+                <view><text class="strong">技能</text><text class="small-text">已解锁 2 / 3 项</text></view>
+                <i data-icon="arrow"></i>
+              </button>
+              <button class="chapter-link home-chapter">
+                <text class="chapter-no">一</text>
+                <view><text class="strong">初识翻转</text><text class="small-text">从第一手，读懂黑白之间。</text></view>
+                <i data-icon="arrow"></i>
+              </button>
+            </view>
+
+            <!-- ═══════════════ 2. 模式选择 ═══════════════ -->
+            <view id="screen-modes" class="screen pad" tabindex="-1" aria-label="选择对局模式">
+              <view class="page-intro">
+                <view class="eyebrow">开局之前</view>
+                <view class="h1">摆好棋盘，<text class="line-break">
+</text>选位对手。</view>
+              </view>
+              <view class="mode-list" role="radiogroup" aria-label="对局模式">
+                <button class="mode-option selected" role="radio" aria-checked="true" tabindex="0">
+                  <view class="mode-art"><view class="stone"></view><view class="stone white"></view></view>
+                  <view><text class="strong">与好友对弈</text><text class="small-text">开一张棋桌，邀好友来翻盘。</text></view>
+                  <view class="mode-check"></view>
+                </button>
+                <button class="mode-option" role="radio" aria-checked="false" tabindex="-1">
+                  <view class="ai-symbol">弈</view>
+                  <view><text class="strong">独自练习</text><text class="small-text">不急着赢，先走好下一步。</text></view>
+                  <view class="mode-check"></view>
+                </button>
+                <button class="mode-option" role="radio" aria-checked="false" tabindex="-1">
+                  <view class="ai-symbol">双</view>
+                  <view><text class="strong">同屏切磋</text><text class="small-text">共用一台设备，黑白轮流落子。</text></view>
+                  <view class="mode-check"></view>
+                </button>
+              </view>
+              <view class="field-label"><text class="text">棋局规则</text><button class="text-btn">怎么玩？</button></view>
+              <view class="segmented" role="radiogroup" aria-label="棋局规则">
+                <button role="radio" aria-checked="true" tabindex="0">经典黑白</button>
+                <button role="radio" aria-checked="false" tabindex="-1">趣味技能</button>
+              </view>
+              <view class="help-copy">标准黑白棋，不使用技能。双方都无处落子时，棋子多者胜。</view>
+              <view class="mode-footer">
+                <button class="btn primary">创建好友房<i data-icon="arrow" data-class="end"></i></button>
+                <button class="text-btn">已有房间号？直接入座</button>
+              </view>
+            </view>
+
+            <!-- ═══════════════ 3. 对局（趣味技能局） ═══════════════ -->
+            <view id="screen-game" class="screen" tabindex="-1" aria-label="进行中的棋局">
+              <view class="match">
+                <view class="players">
+                  <view class="player left">
+                    <view class="stone"></view>
+                    <view class="player-name"><text class="player-title">你</text><text class="small-text">黑棋 · 先手</text></view>
+                    <text class="player-score" id="score-black">0</text>
+                  </view>
+                  <view class="vs">对弈</view>
+                  <view class="player right">
+                    <text class="player-score" id="score-white">0</text>
+                    <view class="player-name"><text class="player-title">练习棋友</text><text class="small-text">白棋 · 进阶</text></view>
+                    <view class="stone white"></view>
+                  </view>
+                </view>
+
+                <view class="turn-line">
+                  <view class="strong"><view class="status-dot"></view><text>轮到你落子</text></view>
+                  <text class="turn-meta" id="turn-meta">第 35 手</text>
+                </view>
+
+                <view class="board-frame">
+                  <view class="board-labels" aria-hidden="true">
+                    <text>A</text><text>B</text><text>C</text><text>D</text>
+                    <text>E</text><text>F</text><text>G</text><text>H</text>
+                  </view>
+                  <view class="board-ranks" aria-hidden="true">
+                    <text>1</text><text>2</text><text>3</text><text>4</text>
+                    <text>5</text><text>6</text><text>7</text><text>8</text>
+                  </view>
+                  <view class="board" id="board" data-turn="1" role="group" aria-label="8乘8黑白棋棋盘"></view>
+                </view>
+
+                <view class="board-caption">
+                  <text class="text">黑棋落子，翻起一片白。</text>
+                  <view class="sound-indicator"><view class="i"></view><view class="i"></view><view class="i"></view><text>音效已开</text></view>
+                </view>
+
+                <view class="match-controls">
+                  <view class="energy-row">
+                    <text>你的能量</text>
+                    <view class="energy-pips">
+                      <view class="i full"></view><view class="i full"></view><view class="i full"></view>
+                      <view class="i"></view><view class="i"></view><view class="i"></view>
+                      <text class="energy-value">3/6</text>
+                    </view>
+                    <text class="small quiet">每落一子 +1</text>
+                  </view>
+                  <view class="skill-controls">
+                    <button class="equipped-skill">
+                      <view class="skill-symbol"><i data-icon="energy"></i></view>
+                      <view>
+                        <text class="strong">爆破一手</text>
+                        <text class="small-text">3 点能量 · 点击更换</text>
+                      </view>
+                    </button>
+                    <button class="btn primary">发动技能</button>
+                  </view>
+                  <view class="game-toast">翻起 3 枚白子。</view>
+                  <view class="game-tools" role="group" aria-label="对局工具">
+                    <button class="text-btn"><i data-icon="undo"></i><text>悔棋</text></button>
+                    <button class="text-btn"><i data-icon="book"></i><text>棋谱</text></button>
+                    <button class="text-btn"><text class="resign-mark" aria-hidden="true">止</text><text>认输</text></button>
+                    <button class="text-btn"><i data-icon="sound"></i><text class="wide-only">声音与动效</text><text class="compact-only">设置</text></button>
+                  </view>
+                </view>
+              </view>
+            </view>
+
+            <!-- ═══════════════ 4. 结算 ═══════════════ -->
+            <view id="screen-result" class="screen pad" tabindex="-1" aria-label="对局结算">
+              <view class="section-line"><text class="text">一局终了 · 落子成谱</text><text class="text">11月21日</text></view>
+              <view class="scorecard">
+                <view class="scorecard-header">
+                  <text class="serif">翻盘棋 · 本局棋谱</text>
+                  <view class="stamp" id="result-label">你赢了</view>
+                </view>
+                <view class="h1 result-title">这一局，你翻了盘。</view>
+                <view class="result-scores">
+                  <view><text class="b" id="result-black">0</text><text class="small-text">黑棋 · 你</text></view>
+                  <text class="quiet">:</text>
+                  <view><text class="b" id="result-white">0</text><text class="small-text">白棋</text></view>
+                </view>
+                <view class="result-board" id="result-board" role="img" aria-label="终局棋盘"></view>
+                <view class="result-meta"><text>60 手落子</text><text>发动技能 1 次</text><text>子多者胜</text></view>
+                <view class="result-foot">这一局的黑白，留给下一次相逢。</view>
+              </view>
+              <button class="btn primary">分享这一局<i data-icon="share" data-class="end"></i></button>
+              <view class="two-actions">
+                <button class="btn secondary">再来一局</button>
+                <button class="btn secondary">逐手回看</button>
+              </view>
+              <button class="text-btn" style="width:100%;margin-top:5px">收好棋子，返回棋桌</button>
+            </view>
+
+            <!-- ═══════════════ 5. 好友房 ═══════════════ -->
+            <view id="screen-room" class="screen pad" tabindex="-1" aria-label="好友邀请房间">
+              <view class="page-intro room-intro">
+                <view>
+                  <view class="eyebrow">好友棋桌</view>
+                  <view class="h1">好棋，<text class="line-break">
+</text>就等你来。</view>
+                </view>
+                <view class="stamp">一席待君</view>
+              </view>
+
+              <view class="room-paper">
+                <text class="small quiet">房间号</text>
+                <view class="room-code">480 217</view>
+                <text class="small quiet">邀请有效 · 还剩 10 分钟</text>
+              </view>
+
+              <view class="seats">
+                <view class="seat">
+                  <view class="seat-face">
+                    <view class="seat-initial">弈</view>
+                    <view class="seat-badge" aria-hidden="true"></view>
+                  </view>
+                  <text class="strong">弈秋</text>
+                  <text class="small-text">黑棋 · 房主 · 你</text>
+                </view>
+                <view class="seat-divider"></view>
+                <view class="seat waiting">
+                  <view class="seat-face">
+                    <view class="stone"></view>
+                  </view>
+                  <text class="strong">好友</text>
+                  <text class="small-text">白棋 · 等待入座</text>
+                </view>
+              </view>
+
+              <view class="room-color-row">
+                <view><text class="strong">房主棋色</text></view>
+                <view class="room-color-options">
+                  <button class="room-color-option selected" aria-pressed="true"><view class="room-color-stone" aria-hidden="true"></view><text>黑棋</text></button>
+                  <button class="room-color-option" aria-pressed="false"><view class="room-color-stone white" aria-hidden="true"></view><text>白棋</text></button>
+                </view>
+              </view>
+
+              <button class="room-profile-cta" aria-label="设置棋手名片">
+                <i data-icon="friends"></i><text class="cta-copy">设置昵称与头像</text><i data-icon="arrow"></i>
+              </button>
+
+              <view class="room-status"><view class="status-dot wait"></view><text>好友入座后，由房主开始这一局</text></view>
+
+              <view class="room-actions">
+                <button class="btn primary"><i data-icon="share"></i><text>邀请微信好友</text></button>
+                <button class="btn secondary">复制房间邀请</button>
+                <button class="text-btn">在另一窗口加入<i data-icon="arrow"></i></button>
+              </view>
+
+              <view class="room-note"><text class="b">邀位好友，各执一色。</text><view>可在另一窗口入座，也可将邀请链接捎给同一网络下的好友。</view></view>
+            </view>
+
+          </view>
+        </scroll-view>
+
+        <!-- 底部三 Tab：只在 home / records / chapters 出现（vm.isTabScreen） -->
+        <view class="bottom-nav" id="bottom-nav" aria-label="主导航">
+          <button class="active" aria-current="page"><i data-icon="board"></i><text>棋桌</text></button>
+          <button><i data-icon="book"></i><text>棋谱</text></button>
+          <button><i data-icon="chapters"></i><text>章节</text></button>
+        </view>
+
+        <!-- toast：位置由 polish.css:1205 决定（顶部 50px + 水平居中），主题只换色。
+             默认收起，点顶部「toast」按钮看药丸形态。 -->
+        <view class="toast" id="toast" role="status" aria-live="polite">已复制房间邀请。</view>
+      </view>
+
+      <!-- ── 右手注 ── -->
+      <view class="margin-note right">
+        <view class="desktop-stones"><view class="stone"></view><view class="stone white"></view></view>
+        <view class="manual-title">入座之前</view>
+        <view class="manual-step"><text class="text">一</text><view><text class="strong">黑先白后，轮流落子</text><view class="p">夹住对方棋子，横、竖、斜八个方向皆可翻转。</view></view></view>
+        <view class="manual-step"><text class="text">二</text><view><text class="strong">邀位好友，各执一色</text><view class="p">创建棋桌，把六位房间号捎给好友，等对方入座。</view></view></view>
+        <view class="manual-step"><text class="text">三</text><view><text class="strong">盘未终，皆可翻</text><view class="p">无处落子时自动让手。终局时，棋子更多的一方获胜。</view></view></view>
+        <view class="desktop-status"><view class="status-dot"></view><text>轮到你落子 · 黑 18 / 白 16</text></view>
+      </view>
+
+    </view>
+  </view>
+</div>
+
+<script>
+/* ============================================================================
+ * 1. 图标：AppIcon.vue 在真机上读 /static/icons/*.png；预览页用同一套几何语义的
+ *    inline SVG 顶替，避免任何外链资源。尺寸/描边全部由 .reversi-app .app-icon 决定。
+ * ========================================================================== */
+const ICONS = {
+  arrow:    'M4 12h13M12 6l6 6-6 6',
+  back:     'M20 12H7M12 6l-6 6 6 6',
+  more:     'M6 12h.01M12 12h.01M18 12h.01',
+  close:    'M6 6l12 12M18 6L6 18',
+  friends:  'M9 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM3 20c0-3 2.7-5 6-5s6 2 6 5M17 5.2a3 3 0 0 1 0 5.6M18 15c1.8.7 3 2.4 3 5',
+  board:    'M4 4h16v16H4zM4 9.3h16M4 14.6h16M9.3 4v16M14.6 4v16',
+  book:     'M5 4h7a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17h10',
+  chapters: 'M5 6h14M5 12h14M5 18h8',
+  share:    'M12 16V4M8 8l4-4 4 4M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4',
+  check:    'M5 13l4 4L19 7',
+  energy:   'M13.5 3L6 13h5l-1.5 8L18 11h-5z',
+  sound:    'M3 10v4h3l4 3V7L6 10H3zM15 9.5a3.5 3.5 0 0 1 0 5',
+  undo:     'M4 10h8a4 4 0 0 1 0 8H8M4 10l4-4M4 10l4 4',
+  signal:   'M3 15v-2M7 15V9M11 15V5M15 15V8M19 15v-5',
+  wifi:     'M2 9.5a13 13 0 0 1 16 0M5.5 12.5a8 8 0 0 1 9 0M9 15.5a3 3 0 0 1 2 0',
+  battery:  'M2 7.5h15a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H2zM20 10v3M4 9.5h9v4H4z'
+};
+document.querySelectorAll('i[data-icon]').forEach(node => {
+  const name = node.dataset.icon;
+  const extra = node.dataset.class ? ' ' + node.dataset.class : '';
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', 'app-icon' + extra);
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.innerHTML = '<path d="' + (ICONS[name] || ICONS.arrow) + '"/>';
+  node.replaceWith(svg);
+});
+
+/* ============================================================================
+ * 2. 真实局面：直接回放 src/friends/home-demo.ts 的着法序列，翻转子由规则现算，
+ *    保证可落点、最后一手、比分三者自洽（不是手编的假棋盘）。
+ * ========================================================================== */
+const START = [0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,2,1,0,0,0,
+               0,0,0,1,2,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0];
+const MOVES = [
+  [26,1],[20,2],[37,1],[46,2],[13,1],[42,2],[34,1],[44,2],[29,1],[17,2],
+  [45,1],[30,2],[38,1],[33,2],[25,1],[16,2],[53,1],[19,2],[39,1],[52,2],
+  [31,1],[47,2],[54,1],[11,2],[51,1],[22,2],[55,1],[43,2],[3,1],[62,2],
+  [40,1],[32,2],[23,1],[61,2],[60,1],[4,2],[50,1],[57,2],[24,1],[41,2],
+  [12,1],[59,2],[18,1],[21,2],[5,1],[14,2],[49,1],[48,2],[6,1],[2,2],
+  [63,1],[7,2],[58,1],[15,2],[9,1],[8,2],[56,1],[10,2],[1,1],[0,2]
+];
+const DIRS = [[-1,-1],[-1,0],[-1,1],[0,-1],[0,1],[1,-1],[1,0],[1,1]];
+
+function flipsAt(b, i, color) {
+  if (b[i]) return null;
+  const out = [];
+  const r0 = Math.floor(i / 8), c0 = i % 8;
+  for (const [dr, dc] of DIRS) {
+    let r = r0 + dr, c = c0 + dc;
+    const run = [];
+    while (r >= 0 && r < 8 && c >= 0 && c < 8 && b[r * 8 + c] === 3 - color) {
+      run.push(r * 8 + c); r += dr; c += dc;
+    }
+    if (run.length && r >= 0 && r < 8 && c >= 0 && c < 8 && b[r * 8 + c] === color) out.push(...run);
+  }
+  return out.length ? out : null;
+}
+function legalMoves(b, color) {
+  const out = [];
+  for (let i = 0; i < 64; i++) if (!b[i] && flipsAt(b, i, color)) out.push(i);
+  return out;
+}
+function replay(count) {
+  const b = START.slice();
+  for (let k = 0; k < count; k++) {
+    const [i, color] = MOVES[k];
+    const flips = flipsAt(b, i, color) || [];
+    b[i] = color;
+    for (const f of flips) b[f] = color;
+  }
+  return b;
+}
+const tally = b => ({ black: b.filter(v => v === 1).length, white: b.filter(v => v === 2).length });
+
+/* ---- 对局屏：第 34 手之后，黑方待落 ---- */
+const LIVE = 34;
+const liveBoard = replay(LIVE);
+const liveLast = MOVES[LIVE - 1][0];
+const liveLegal = legalMoves(liveBoard, 1);
+const liveHint = liveLegal.includes(37) ? 37 : liveLegal[0];
+const liveScore = tally(liveBoard);
+
+document.getElementById('score-black').textContent = liveScore.black;
+document.getElementById('score-white').textContent = liveScore.white;
+document.getElementById('turn-meta').textContent = `第 ${LIVE + 1} 手 · ${liveLegal.length} 处可落点`;
+
+const LETTERS = 'ABCDEFGH';
+function cellLabel(i, v, legal, last, hint) {
+  return `${LETTERS[i % 8]}${Math.floor(i / 8) + 1}，`
+    + (v === 1 ? '黑棋' : v === 2 ? '白棋' : legal ? '可落子' : '空格')
+    + (last === i ? '，上一手' : '') + (hint === i ? '，建议落点' : '');
+}
+
+/* ---- 可落子棋盘：64 个 .cell，含 .legal / .last / .suggested ---- */
+const boardEl = document.getElementById('board');
+let boardHtml = '';
+for (let i = 0; i < 64; i++) {
+  const v = liveBoard[i];
+  const isLegal = liveLegal.includes(i);
+  const cls = ['cell'];
+  if (isLegal) cls.push('legal');
+  if (liveLast === i) cls.push('last');
+  if (liveHint === i) cls.push('suggested');
+  boardHtml += `<button role="button" class="${cls.join(' ')}" data-index="${i}"`
+    + ` aria-label="${cellLabel(i, v, isLegal, liveLast, liveHint)}"`
+    + (isLegal ? '' : ' disabled') + '>'
+    + (v ? `<view class="i stone${v === 2 ? ' white' : ''}" aria-hidden="true"></view>` : '')
+    + '</button>';
+}
+boardEl.innerHTML = boardHtml;
+
+/* ---- 结算屏：终局 60 手后的真实棋盘 ---- */
+const finalBoard = replay(MOVES.length);
+const finalScore = tally(finalBoard);
+document.getElementById('result-black').textContent = finalScore.black;
+document.getElementById('result-white').textContent = finalScore.white;
+document.getElementById('result-label').textContent = finalScore.black > finalScore.white ? '黑棋胜' : '白棋胜';
+
+const resultEl = document.getElementById('result-board');
+resultEl.setAttribute('aria-label', `终局棋盘，黑棋 ${finalScore.black} 子，白棋 ${finalScore.white} 子`);
+let resultHtml = '';
+for (let i = 0; i < 64; i++) {
+  const v = finalBoard[i];
+  resultHtml += '<view class="text">'
+    + (v ? `<view class="i stone${v === 2 ? ' white' : ''}"></view>` : '')
+    + '</view>';
+}
+resultEl.innerHTML = resultHtml;
+
+/* ============================================================================
+ * 3. 屏切换（纯 JS 切 .active）+ 画布宽度切换
+ * ========================================================================== */
+const screenButtons = document.querySelectorAll('[data-screen]');
+const canvasButtons = document.querySelectorAll('[data-canvas]');
+const toastButton = document.querySelector('[data-toast]');
+const bottomNav = document.getElementById('bottom-nav');
+const toastEl = document.getElementById('toast');
+const TITLES = { home: '棋桌', modes: '对局模式', game: '对局', result: '本局棋谱', room: '好友棋桌' };
+const TAB_SCREENS = ['home', 'records', 'chapters'];   // = vm.isTabScreen
+
+function showScreen(name) {
+  document.querySelectorAll('.screen-stack > .screen').forEach(el => {
+    el.classList.toggle('active', el.id === 'screen-' + name);
+  });
+  document.querySelector('.nav-title').textContent = TITLES[name] || '棋桌';
+  bottomNav.style.display = TAB_SCREENS.includes(name) ? '' : 'none';
+  screenButtons.forEach(b => b.classList.toggle('on', b.dataset.screen === name));
+}
+
+screenButtons.forEach(btn => btn.addEventListener('click', () => showScreen(btn.dataset.screen)));
+canvasButtons.forEach(btn => btn.addEventListener('click', () => {
+  document.body.dataset.canvas = btn.dataset.canvas;
+  canvasButtons.forEach(b => b.classList.toggle('on', b === btn));
+  auditOverflow();
+}));
+toastButton.addEventListener('click', () => {
+  const on = toastEl.classList.toggle('visible');
+  toastButton.classList.toggle('on', on);
+});
+
+showScreen('home');
+
+/* 深链：#game / #result 直接落到某一屏；?shot=1 收起说明条（截图用）；
+ * ?canvas=desktop 直接切到 1280 画布 */
+const params = new URLSearchParams(location.search);
+if (params.has('shot')) document.body.dataset.shot = '';
+if (params.get('canvas') === 'desktop') {
+  document.body.dataset.canvas = 'desktop';
+  canvasButtons.forEach(b => b.classList.toggle('on', b.dataset.canvas === 'desktop'));
+}
+const initial = location.hash.replace('#', '');
+if (TITLES[initial]) showScreen(initial);
+
+/* 自检钩子：把横向溢出量写进 body[data-overflow]（0 = 没有横向滚动），
+ * 方便 `--dump-dom` 或 DevTools 直接断言。 */
+function auditOverflow() {
+  const de = document.documentElement;
+  document.body.dataset.overflow = String(Math.max(0, de.scrollWidth - de.clientWidth));
+}
+addEventListener('resize', auditOverflow);
+auditOverflow();
+</script>
+</body>
+</html>

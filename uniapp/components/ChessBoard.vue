@@ -2,10 +2,10 @@
 import { computed, nextTick, ref, watch } from 'vue';
 defineOptions({ options: { styleIsolation: 'shared', virtualHost: true } });
 const props = withDefaults(defineProps<{
-  board: number[]; legal?: number[]; turn?: number; last?: number; hint?: number;
+  board: number[]; boardId?: string; legal?: number[]; turn?: number; last?: number; hint?: number;
   canPlay?: boolean; kind?: 'play' | 'result' | 'replay'; changed?: number[];
   effects?: boolean; effect?: { index: number; bomb: boolean; key: number } | null;
-}>(), { legal: () => [], changed: () => [], turn: 1, last: -1, hint: -1, canPlay: false, kind: 'play', effects: true, effect: null });
+}>(), { boardId: 'board', legal: () => [], changed: () => [], turn: 1, last: -1, hint: -1, canPlay: false, kind: 'play', effects: true, effect: null });
 const emit = defineEmits<{ move: [index: number] }>();
 const focused = ref(-1);
 let keyboard = false;
@@ -23,7 +23,7 @@ function label(i: number) {
 function focusCell(i: number) {
   focused.value = i;
   // #ifdef H5
-  nextTick(() => document.querySelector<HTMLElement>(`.cell[data-index="${i}"]`)?.focus({ preventScroll: true }));
+  nextTick(() => document.querySelector<HTMLElement>(`#${props.boardId} .cell[data-index="${i}"]`)?.focus({ preventScroll: true }));
   // #endif
 }
 function onKey(event: KeyboardEvent, i: number) {
@@ -53,7 +53,7 @@ watch(() => [props.canPlay, props.last], () => {
   <view v-if="kind === 'play'" class="board-frame" data-od-id="wood-board-frame">
     <view class="board-labels" aria-hidden="true"><text v-for="letter in 'ABCDEFGH'" :key="letter" class="text">{{ letter }}</text></view>
     <view class="board-ranks" aria-hidden="true"><text v-for="rank in 8" :key="rank" class="text">{{ rank }}</text></view>
-    <view id="board" class="board" :data-turn="turn" role="group" aria-label="8乘8黑白棋棋盘" data-od-id="interactive-board">
+    <view :id="boardId" class="board" :data-turn="turn" role="group" aria-label="8乘8黑白棋棋盘" data-od-id="interactive-board">
       <button role="button" hover-class="cell-pressed" :hover-start-time="0" :hover-stay-time="0" v-for="(value, i) in board" :key="i" :data-index="i" :data-od-id="`board-cell-${coordinates(i).toLowerCase()}`"
         class="cell" :class="{ legal: canPlay && legalSet.has(i), last: last === i, suggested: hint === i }"
         :disabled="!canPlay || !legalSet.has(i)" :tabindex="firstFocus === i ? 0 : -1" :aria-label="label(i)"

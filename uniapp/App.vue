@@ -7,4 +7,5 @@ onLaunch(() => { /* Page controllers own their subscriptions and audio contexts.
 @import './styles/design.css';
 @import './styles/polish.css';
 @import './styles/platform.css';
+@import './styles/theme-candy.css';
 </style>

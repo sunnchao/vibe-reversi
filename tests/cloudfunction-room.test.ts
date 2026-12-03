@@ -1,7 +1,7 @@
 import NodeModule from 'node:module';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DISCONNECT_MS, HEARTBEAT_WRITE_MS } from '../src/friends/rooms';
 import type { FriendRequest, FriendResponse } from '../src/friends/rooms';
-import { HEARTBEAT_WRITE_MS } from '../src/friends/rooms';
 
 // Resolve the source explicitly, rather than the generated sibling index.js.
 const sourcePath = '../cloudfunctions/reversiRoom/index.ts';
@@ -32,25 +32,75 @@ function clone<T>(value: T): T {
 /** Document snapshots, staged writes, atomic version validation, and callback retry. */
 class SerializableRoomDatabase {
   exists = true;
-  missingMessage = 'collection not exists: friendRooms';
-  afterProbe?: () => void;
+  enableDirectDoc = true;
+  missingMessage: unknown = 'collection not exists: friendRooms';
   readError?: unknown;
   readonly documents = new Map<string, VersionedDocument>();
   readonly attempts: Attempt[] = [];
+  readonly directReads: Read[] = [];
+  readonly directPatches: Array<{ query: Data; data: Data; matched: boolean }> = [];
   private barrier?: { code: string; remaining: number; ready: Promise<void>; release(): void };
 
   readonly probe = vi.fn(async () => {
     this.assertExists();
-    const afterProbe = this.afterProbe;
-    this.afterProbe = undefined;
-    afterProbe?.();
     return { data: [] };
   });
 
-  // No nontransactional doc API: room reads and writes must use the transaction.
   readonly collection = vi.fn((name: string) => {
     this.assertName(name);
-    return { limit: (_count: number) => ({ get: this.probe }) };
+    if (!this.enableDirectDoc) {
+      return { limit: (_count: number) => ({ get: this.probe }) };
+    }
+    return {
+      limit: (_count: number) => ({ get: this.probe }),
+      doc: (code: string) => ({
+        get: async () => {
+          this.assertExists();
+          if (this.readError !== undefined) throw this.readError;
+          const document = this.documents.get(code);
+          const version = document?.version ?? 0;
+          const data = document ? { ...clone(document.data), _id: code } : null;
+          this.directReads.push({ code, version, data: clone(data) });
+          return { data };
+        },
+        update: async ({ data }: { data: Data }) => {
+          this.assertExists();
+          if ('_id' in data) throw new Error('Cannot write reserved field _id');
+          const current = this.documents.get(code);
+          if (!current) {
+            this.directPatches.push({ query: { _id: code }, data: clone(data), matched: false });
+            return { stats: { updated: 0 } };
+          }
+          this.documents.set(code, {
+            version: current.version + 1,
+            data: { ...clone(current.data), ...clone(data) },
+          });
+          this.directPatches.push({ query: { _id: code }, data: clone(data), matched: true });
+          return { stats: { updated: 1 } };
+        },
+      }),
+      where: (query: Data) => ({
+        update: async ({ data }: { data: Data }) => {
+          this.assertExists();
+          if ('_id' in data) throw new Error('Cannot write reserved field _id');
+          const code = String(query._id ?? '');
+          const current = this.documents.get(code);
+          const matched = Boolean(
+            current && Object.entries(query).every(([key, expected]) =>
+              key === '_id' ? code === expected : current.data[key] === expected,
+            ),
+          );
+          if (matched && current) {
+            this.documents.set(code, {
+              version: current.version + 1,
+              data: { ...clone(current.data), ...clone(data) },
+            });
+          }
+          this.directPatches.push({ query: clone(query), data: clone(data), matched });
+          return { stats: { updated: matched ? 1 : 0 } };
+        },
+      }),
+    };
   });
 
   readonly createCollection = vi.fn(async (name: string) => {
@@ -142,7 +192,11 @@ class SerializableRoomDatabase {
   }
 
   private assertExists(): void {
-    if (!this.exists) throw new Error(this.missingMessage);
+    if (!this.exists) {
+      throw this.missingMessage instanceof Error || typeof this.missingMessage === 'object'
+        ? this.missingMessage
+        : new Error(String(this.missingMessage));
+    }
   }
 }
 
@@ -207,44 +261,108 @@ describe('好友房云函数入口（真实 main / dispatchFriends）', () => {
     expect(db.documents.size).toBe(0);
   });
 
-  it('直接进入事务建房，不再做事务外的集合探测', async () => {
+  it.each([
+    { label: 'collection not exists', missing: 'collection not exists: friendRooms' },
+    { label: 'Db or Table not exist', missing: 'Db or Table not exist: friendRooms' },
+    { label: '-502005 errCode', missing: Object.assign(new Error('database collection not exist'), { errCode: -502005 }) },
+  ])('免预探测直接执行建房，报 $label 时按需建表并重试一次', async ({ missing }) => {
+    db.exists = false;
+    db.missingMessage = missing;
     const room = await createRoom();
     expect(sdk.database).toHaveBeenCalledWith({ throwOnNotFound: false });
     expect(db.probe).not.toHaveBeenCalled();
-    expect(db.createCollection).not.toHaveBeenCalled();
-    expect(db.runTransaction).toHaveBeenCalledTimes(1);
-    expect(db.documents.get(room.code)?.data.hostId).toBe('host-openid');
-    expect(db.attempts.map((attempt) => attempt.outcome)).toEqual(['committed']);
+    expect(db.createCollection).toHaveBeenCalledTimes(1);
+    expect(db.createCollection).toHaveBeenCalledWith('friendRooms');
+    expect(db.runTransaction).toHaveBeenCalledTimes(2);
+    const [firstCall, retryCall] = db.runTransaction.mock.invocationCallOrder;
+    const [createCall] = db.createCollection.mock.invocationCallOrder;
+    expect(firstCall).toBeLessThan(createCall);
+    expect(createCall).toBeLessThan(retryCall);
+    expect(db.attempts.map((attempt) => attempt.outcome)).toEqual(['failed', 'committed']);
+    expect(db.attempts[0].writes).toEqual([]);
+    expect(db.documents.get(room.code)?.data).toMatchObject({ hostId: 'host-openid', rev: 0 });
   });
-
-  it.each(['collection not exists', 'Db or Table not exist'])(
-    '事务报 %s 时创建集合并重试整个事务',
-    async (message) => {
-      db.exists = false;
-      db.missingMessage = `${message}: friendRooms`;
-      const room = await createRoom();
-      expect(db.createCollection).toHaveBeenCalledTimes(1);
-      expect(db.createCollection).toHaveBeenCalledWith('friendRooms');
-      expect(db.runTransaction).toHaveBeenCalledTimes(2);
-      const [firstCall, retryCall] = db.runTransaction.mock.invocationCallOrder;
-      const [createCall] = db.createCollection.mock.invocationCallOrder;
-      expect(firstCall).toBeLessThan(createCall);
-      expect(createCall).toBeLessThan(retryCall);
-      expect(db.attempts.map((attempt) => attempt.outcome)).toEqual(['failed', 'committed']);
-      expect(db.attempts[0].writes).toEqual([]);
-      expect(db.documents.get(room.code)?.data).toMatchObject({ hostId: 'host-openid', rev: 0 });
-    },
-  );
 
   it('建集合后仍然缺失时只重试一次，返回云端错误且不写入', async () => {
     db.exists = false;
     db.createCollection.mockResolvedValue(undefined);
     const response = await invoke('host-openid', { action: 'friends', op: 'create' });
-    expect(response).toMatchObject({ ok: false, detail: db.missingMessage });
+    expect(response).toMatchObject({ ok: false, detail: String(db.missingMessage) });
+    expect(db.probe).not.toHaveBeenCalled();
     expect(db.createCollection).toHaveBeenCalledTimes(1);
     expect(db.runTransaction).toHaveBeenCalledTimes(2);
     expect(db.attempts.map((attempt) => attempt.outcome)).toEqual(['failed', 'failed']);
     expect(db.documents.size).toBe(0);
+  });
+
+  it('容器保活 ping 与非法请求在访问数据库前直接返回，且同一 SDK 实例只 init 一次', async () => {
+    sdk.getWXContext.mockReturnValueOnce({ OPENID: 'host-openid' });
+    expect(await main({ action: 'ping' })).toEqual({ ok: true });
+    sdk.getWXContext.mockReturnValueOnce({ OPENID: 'host-openid' });
+    expect(await main({ action: 'friends', op: 'ping' })).toEqual({ ok: true });
+    sdk.getWXContext.mockReturnValueOnce({ OPENID: 'host-openid' });
+    expect(await main({ action: 'friends', op: 'move', code: '123456' })).toEqual({
+      ok: false,
+      error: '房间请求格式无效',
+    });
+    expect(sdk.init).toHaveBeenCalledTimes(1);
+    expect(sdk.database).not.toHaveBeenCalled();
+    expect(db.runTransaction).not.toHaveBeenCalled();
+  });
+
+  it('sync 走无事务快速通道：窗口期内零写入，超时或改名片仅局部 patch，90s 断线回退事务裁定', async () => {
+    let now = 1_730_000_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const created = await createRoom();
+    const joined = await invoke('guest-openid', { action: 'friends', op: 'join', code: created.code });
+    const started = await invoke('host-openid', {
+      action: 'friends', op: 'start', code: created.code, rev: joined.room!.rev,
+    });
+    expect(started.ok).toBe(true);
+    db.runTransaction.mockClear();
+    db.directReads.length = 0;
+    db.directPatches.length = 0;
+
+    // 1. Inside heartbeat write window (< 3500ms) with no profile change: 1 read, 0 writes, 0 transactions.
+    now += HEARTBEAT_WRITE_MS - 100;
+    const silentSync = await invoke('host-openid', { action: 'friends', op: 'sync', code: created.code });
+    expect(silentSync).toMatchObject({ ok: true, color: 1, room: { code: created.code, hostSeen: now } });
+    expect(silentSync.room).not.toHaveProperty('_id');
+    expect(db.runTransaction).not.toHaveBeenCalled();
+    expect(db.directReads).toHaveLength(1);
+    expect(db.directPatches).toHaveLength(0);
+
+    // 2. Profile edit inside window: writes partial patch immediately without a transaction.
+    now += 50;
+    const profileSync = await invoke('guest-openid', {
+      action: 'friends', op: 'sync', code: created.code, name: '快棋客',
+    });
+    expect(profileSync).toMatchObject({ ok: true, color: 2, room: { guestName: '快棋客', guestSeen: now } });
+    expect(db.runTransaction).not.toHaveBeenCalled();
+    expect(db.directPatches).toHaveLength(1);
+    expect(db.directPatches[0]).toEqual({
+      query: { _id: created.code, guestId: 'guest-openid' },
+      data: { updated: now, guestSeen: now, guestName: '快棋客' },
+      matched: true,
+    });
+
+    // 3. Past heartbeat threshold (>= 3500ms): writes only timestamp fields without touching game/rev.
+    now += HEARTBEAT_WRITE_MS;
+    const beatSync = await invoke('host-openid', { action: 'friends', op: 'sync', code: created.code });
+    expect(beatSync).toMatchObject({ ok: true, color: 1, room: { hostSeen: now, guestName: '快棋客' } });
+    expect(db.runTransaction).not.toHaveBeenCalled();
+    expect(db.directPatches).toHaveLength(2);
+    expect(db.directPatches[1].data).toEqual({ updated: now, hostSeen: now });
+
+    // 4. Peer silent >= 90s: escalates to serializable transaction to adjudicate disconnect win.
+    now += DISCONNECT_MS + 1;
+    const adjudicated = await invoke('host-openid', { action: 'friends', op: 'sync', code: created.code });
+    expect(adjudicated).toMatchObject({
+      ok: true,
+      color: 1,
+      room: { phase: 'finished', rev: started.room!.rev + 1, game: { over: true, winner: 1, reason: 'disconnect' } },
+    });
+    expect(db.runTransaction).toHaveBeenCalledTimes(1);
   });
 
   it('按云端 OPENID 恢复房主座位，忽略邀请请求里的身份字段', async () => {
@@ -295,38 +413,19 @@ describe('好友房云函数入口（真实 main / dispatchFriends）', () => {
     expect(db.attempts[2].reads[0].version).toBe(firstAttempts[0].reads[0].version + 1);
   });
 
-  it('真实读取带 _id 的文档，同步保存前剥离数据库保留字段', async () => {
+  it('真实读取带 _id 的文档，事务回退路径保存前剥离数据库保留字段', async () => {
     const room = await createRoom();
+    db.enableDirectDoc = false;
     db.attempts.length = 0;
-    // The first poll right after creating would only refresh a still-fresh
-    // heartbeat (no write); move time forward so this sync does persist.
-    vi.mocked(Date.now).mockReturnValue(1_730_000_000_000 + HEARTBEAT_WRITE_MS);
     const response = await invoke('host-openid', { action: 'friends', op: 'sync', code: room.code });
     expect(response.ok).toBe(true);
+    expect(response.room).not.toHaveProperty('_id');
     const [attempt] = db.attempts;
     expect(attempt.reads[0].data).toHaveProperty('_id', room.code);
     expect(attempt.writes).toHaveLength(1);
     expect(attempt.writes[0].data).not.toHaveProperty('_id');
     expect(attempt.writes[0].data).toMatchObject({ code: room.code, hostId: 'host-openid' });
     expect(db.documents.get(room.code)?.data).not.toHaveProperty('_id');
-  });
-
-  it('没有新资料时不写库，只把心跳留到下一次到期再持久化', async () => {
-    const room = await createRoom();
-    db.attempts.length = 0;
-    const fresh = await invoke('host-openid', { action: 'friends', op: 'sync', code: room.code });
-    expect(fresh.ok).toBe(true);
-    expect(fresh.room?.hostSeen).toBe(1_730_000_000_000);
-    expect(db.attempts).toHaveLength(1);
-    expect(db.attempts[0].writes).toEqual([]);
-    expect(db.documents.get(room.code)?.data.hostSeen).toBe(room.hostSeen);
-
-    vi.mocked(Date.now).mockReturnValue(1_730_000_000_000 + HEARTBEAT_WRITE_MS);
-    const stale = await invoke('host-openid', { action: 'friends', op: 'sync', code: room.code });
-    expect(stale.ok).toBe(true);
-    expect(db.attempts).toHaveLength(2);
-    expect(db.attempts[1].writes).toHaveLength(1);
-    expect(db.documents.get(room.code)?.data.hostSeen).toBe(1_730_000_000_000 + HEARTBEAT_WRITE_MS);
   });
 
   it.each([
@@ -338,9 +437,8 @@ describe('好友房云函数入口（真实 main / dispatchFriends）', () => {
     const message = error instanceof Error ? error.message : String(error);
     expect(response).toEqual({
       ok: false,
-      error: '棋桌暂时有点忙，请稍后再试。',
+      error: '云端服务暂不可用，请检查环境、集合和云函数部署状态',
       detail: message.slice(0, 500),
-      transient: true,
     });
     expect(response.detail).toHaveLength(500);
     expect(db.runTransaction).toHaveBeenCalledTimes(1);

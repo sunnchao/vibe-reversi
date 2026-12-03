@@ -30,6 +30,7 @@ const requiredFiles = [
   'cloudfunctions/reversiRoom/index.js',
   'cloudfunctions/reversiRoom/package.json',
   target === 'uniapp' ? 'static/reversi-table.jpg' : 'assets/reversi-table.jpg',
+  ...(target === 'uniapp' ? ['static/reversi-share.png'] : []),
   'project.config.json',
   'build-info.json',
 ];
@@ -70,12 +71,58 @@ for (const file of requiredFiles.filter(file => file.endsWith('.js'))) {
     errors.push(`${file} 不是有效的 JavaScript 产物`);
   }
 }
+function hasProgressiveJpegMarker(image) {
+  let index = 2;
+  while (index + 1 < image.length) {
+    if (image[index] !== 0xff) {
+      index++;
+      continue;
+    }
+    while (index < image.length && image[index] === 0xff) index++;
+    if (index >= image.length) break;
+    const marker = image[index++];
+    if (marker === 0xd9 || marker === 0xda) break;
+    if ((marker >= 0xd0 && marker <= 0xd8) || marker === 0x01) continue;
+    if (marker === 0xc2) return true;
+    if (index + 1 >= image.length) break;
+    const length = image.readUInt16BE(index);
+    if (length < 2) break;
+    index += length;
+  }
+  return false;
+}
+
 if (usableFiles.has(target === 'uniapp' ? 'static/reversi-table.jpg' : 'assets/reversi-table.jpg')) {
   const imagePath = resolve(projectPath, target === 'uniapp' ? 'static/reversi-table.jpg' : 'assets/reversi-table.jpg');
   const image = readFileSync(imagePath);
   if (image.length < 4 || image[0] !== 0xff || image[1] !== 0xd8 || image[2] !== 0xff
     || image[image.length - 2] !== 0xff || image[image.length - 1] !== 0xd9) {
     errors.push('棋盘背景必须是完整的 JPEG 产物');
+  } else if (hasProgressiveJpegMarker(image)) {
+    errors.push('棋盘背景不能使用渐进式 JPEG（Progressive DCT），请重新导出为 Baseline JPEG');
+  }
+}
+if (target === 'uniapp' && usableFiles.has('static/reversi-share.png')) {
+  const sharePath = resolve(projectPath, 'static/reversi-share.png');
+  const bytes = readFileSync(sharePath);
+  const validPng = bytes.length >= 29
+    && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+    && bytes.toString('ascii', 12, 16) === 'IHDR';
+  if (!validPng) {
+    errors.push('微信分享封面 static/reversi-share.png 必须是有效的 PNG 图片');
+  } else {
+    const width = bytes.readUInt32BE(16);
+    const height = bytes.readUInt32BE(20);
+    const interlace = bytes[28];
+    if (width !== 750 || height !== 600) {
+      errors.push(`微信分享封面 static/reversi-share.png 尺寸应为 750×600（5:4），当前为 ${width}×${height}`);
+    }
+    if (interlace !== 0) {
+      errors.push('微信分享封面 static/reversi-share.png 必须为非隔行扫描 PNG');
+    }
+    if (bytes.length >= 128 * 1024) {
+      errors.push(`微信分享封面 static/reversi-share.png 体积 ${(bytes.length / 1024).toFixed(1)} KB，必须小于 128 KB`);
+    }
   }
 }
 for (const file of ['app.wxss', 'pages/index/index.wxml']) {
