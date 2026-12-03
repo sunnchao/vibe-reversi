@@ -1,12 +1,12 @@
 # 翻盘棋微信发布方案
 
-> **生产主线声明**：正式产品为 `uniapp/`（Vue 3 + TypeScript + uni-app），微信小程序输出至 `dist/build/mp-weixin`，版本 `1.1.0`。旧 Canvas 程序与 `dist/wechat-*` 仅作为历史验证原型保留，不属于本版正式发布链路；勿将其 6 技能、20 关、`rooms` 集合或 1.0.0 功能描述用于当前提审。
+> **生产主线声明**：正式产品为 `uniapp/`（Vue 3 + TypeScript + uni-app），微信小程序输出至 `dist/build/mp-weixin`，版本 `1.1.1`。旧 Canvas 程序与 `dist/wechat-*` 仅作为历史验证原型保留，不属于本版正式发布链路；勿将其 6 技能、20 关、`rooms` 集合或 1.0.0 功能描述用于当前提审。
 
 ## 产品形态
 
 本次正式发布目标为 uni-app 微信小程序（`compileType: miniprogram`）。H5 可作预览及静态演示；部署好友房联机功能时，须配置可访问的好友服务端。主包由 `uniapp/`、`src/friends/` 与 `cloudfunctions/reversiRoom/index.ts` 生产。
 
-旧 Canvas 线记录（仅历史归档）：`src/game.ts`、`src/ui/`、`src/core/`、`src/net/` 及 `dist/wechat-game` / `dist/wechat-miniprogram` 对应早期原型；其旧关卡、技能和 `rooms` 数据结构不代表 1.1.0。
+旧 Canvas 线记录（仅历史归档）：`src/game.ts`、`src/ui/`、`src/core/`、`src/net/` 及 `dist/wechat-game` / `dist/wechat-miniprogram` 对应早期原型；其旧关卡、技能和 `rooms` 数据结构不代表 1.1.1。
 
 ## 本机运行
 
@@ -47,7 +47,7 @@ npm run wechat:preview
 
 正式小程序产物位于 `dist/build/mp-weixin`；`app.json` 使用普通小程序编译类型，并通过构建生成的 `build-info.json` 标注目标、版本和构建时云环境是否已配置。云函数源码位于 `cloudfunctions/reversiRoom`；创建、加入、落子、离房和断线判定经事务执行，房间集合为 `friendRooms`，参与者身份由云函数上下文 `OPENID` 提供。客户端不直接读写房间文档。其他个人棋谱与偏好保存在当前设备。
 
-旧版 Canvas 发布记录不构成本版环境凭据或验收结果，不在此复制 AppID、云环境 ID、旧测试人数或既往上传记录。1.1.0 的云端与真机验收应使用当前构建按本节提审前清单重新完成。
+旧版 Canvas 发布记录不构成本版环境凭据或验收结果，不在此复制 AppID、云环境 ID、旧测试人数或既往上传记录。1.1.1 的云端与真机验收应使用当前构建按本节提审前清单重新完成。
 
 ## 对局与邀请链路
 
@@ -63,4 +63,4 @@ npm run wechat:preview
 - 通过微信开发者工具为目标云环境部署当前 `reversiRoom`，核验 `friendRooms` 集合权限仅允许云函数读写。
 - 使用两个测试微信账号实测建房、分享回流、冷启动入座、满房、过期、断网重连和 90 秒离线判定。
 - 在 iOS、Android 真机校验安全区域、棋盘操作、声音、轻震和后台恢复。
-- 对照 `wechat/STORE_METADATA.md` 检查按钮文字、三章练习、三项技能、版本号及 `friendRooms` 描述均与 1.1.0 实机一致；仅由项目所有者确认后手动上传、提审。
+- 对照 `wechat/STORE_METADATA.md` 检查按钮文字、三章练习、三项技能、版本号及 `friendRooms` 描述均与 1.1.1 实机一致；仅由项目所有者确认后手动上传、提审。

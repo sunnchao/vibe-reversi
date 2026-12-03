@@ -171,6 +171,21 @@ describe('uni-app navigation and confirmations', () => {
     expect(APP_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
   });
 
+  it('prefers the version reported by the running mini program', async () => {
+    vi.resetModules();
+    vi.stubGlobal('wx', { getAccountInfoSync: () => ({ miniProgram: { version: '1.2.0' } }) });
+    expect((await import('../uniapp/lib/platform')).APP_VERSION).toBe('1.2.0');
+
+    // Development and trial builds can report no version; the compiled manifest value is the fallback.
+    const manifest = JSON.parse(readFileSync('uniapp/manifest.json', 'utf8')) as { versionName: string };
+    vi.resetModules();
+    vi.stubGlobal('wx', { getAccountInfoSync: () => ({ miniProgram: { version: '' } }) });
+    expect((await import('../uniapp/lib/platform')).APP_VERSION).toBe(manifest.versionName);
+
+    vi.resetModules();
+    vi.stubGlobal('wx', undefined);
+  });
+
   it('starts on a tab root and leaves home unchanged on Back', async () => {
     const vm = model();
     expect(vm.isTabScreen.value).toBe(true);

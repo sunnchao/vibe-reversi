@@ -2,8 +2,24 @@ export interface Preferences { sound: boolean; effects: boolean; vibration: bool
 // Injected by vite.config.ts from uniapp/manifest.json, the single source of the release version.
 declare const __APP_VERSION__: string | undefined;
 declare const __APP_VERSION_CODE__: string | undefined;
-export const APP_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '';
+export const BUILD_VERSION = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '';
 export const APP_VERSION_CODE = typeof __APP_VERSION_CODE__ === 'string' ? __APP_VERSION_CODE__ : '';
+
+// A build can be uploaded to WeChat with a version that differs from uniapp/manifest.json,
+// so prefer the version the running mini program reports and only fall back to the build.
+function runtimeAppVersion() {
+  // #ifdef MP-WEIXIN
+  try {
+    const api = (globalThis as unknown as {
+      wx?: { getAccountInfoSync?: () => { miniProgram?: { version?: string } } };
+    }).wx;
+    const version = api?.getAccountInfoSync?.().miniProgram?.version;
+    if (typeof version === 'string' && version.trim()) return version.trim();
+  } catch { /* development and trial builds do not always report a version */ }
+  // #endif
+  return '';
+}
+export const APP_VERSION = runtimeAppVersion() || BUILD_VERSION;
 export const MOTION_FEEDBACK_AVAILABLE = (() => {
   // #ifndef MP-WEIXIN
   return true;
