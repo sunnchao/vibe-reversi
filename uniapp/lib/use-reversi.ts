@@ -6,7 +6,7 @@ import {
   type Variant, type SkillKey,
 } from '../../src/friends/game';
 import { canChangeRoomColors, sharedAvatar, type FriendRoom, type FriendRequest } from '../../src/friends/rooms';
-import { FriendRoomClient } from './room-client';
+import { FriendRoomClient, isTransientFailure } from './room-client';
 import { canResolveShareImage, ensureShareImageUrl, getShareImageUrl } from './share-image';
 import { MOTION_FEEDBACK_AVAILABLE, read, write, remove, loadPreferences, reducedMotion, watchReducedMotion, exitApplication, createFeedback, copyText, readText, extractRoomCode, roomLink, openPeer, dateLabel, readProfile, writeProfile, type PlayerProfile } from './platform';
 import { createSkillPractice, skillPracticeTargets, SKILL_KEYS, type SkillPractice } from './skill-practice';
@@ -414,7 +414,10 @@ export function useReversi() {
     roomClient.watch(code, (room, color) => { if (current()) acceptRoom(room, color); }, (status, error) => {
       if (!current()) return;
       state.connection = status;
-      if (error && /没有入座|未找到|收起/.test(error)) { clearRoom(); navigate('home'); toast(error); }
+      if (error && /没有入座|未找到|收起/.test(error)) {
+        clearRoom(); navigate('home');
+        toast('这张棋桌已结束，请重新开一桌。');
+      }
     }, profilePayload);
   }
   async function roomRequest(op: FriendRequest['op'], extra: Partial<FriendRequest> = {}) {
@@ -430,7 +433,9 @@ export function useReversi() {
       if (!current()) return null;
       if (!response.ok || !response.room) {
         if (op === 'move') rollbackOptimisticMove();
-        toast(response.error ?? '棋桌操作未完成。');
+        // Network/cloud hiccups are ours to absorb: resync quietly and let the
+        // connection indicator do the talking. Only rule-level messages surface.
+        if (!isTransientFailure(response)) toast(response.error ?? '棋桌操作未完成。');
         if (state.room) {
           const sync = await roomClient.request({ action: 'friends', op: 'sync', code: state.room.code, ...profilePayload() });
           if (!current() || !sync.ok || !sync.room) return null;
@@ -500,7 +505,9 @@ export function useReversi() {
       const response = await roomClient.request({ action: 'friends', op, code, ...profilePayload() });
       if (disposed || id !== roomGeneration) return;
       if (!response.ok || !response.room || !response.color || response.room.phase === 'closed') {
-        state.joinError = response.room?.phase === 'closed' ? '房主已收起棋桌' : response.error ?? '暂未找到这张棋桌。';
+        state.joinError = response.room?.phase === 'closed'
+          ? '房主已收起棋桌'
+          : isTransientFailure(response) ? '暂时没能连上棋桌，请稍后再试。' : response.error ?? '暂未找到这张棋桌。';
         return;
       }
       resetVisuals(); state.record = null; state.returnScreen = null;

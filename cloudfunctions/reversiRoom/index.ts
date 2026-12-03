@@ -158,10 +158,19 @@ export async function main(event: unknown): Promise<unknown> {
     }
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
+    const input = event && typeof event === 'object' && !Array.isArray(event)
+      ? event as Record<string, unknown>
+      : {};
+    // Keep the raw cause in the cloud-function log; the client only receives the
+    // generic message (and must not show it to players).
+    console.error('[reversiRoom] action failed', input.action, input.op, detail);
     return {
       ok: false,
-      error: '云端服务暂不可用，请检查环境、集合和云函数部署状态',
+      // Friendly even for older clients that still render `error` verbatim.
+      // The technical cause is in `detail` and the cloud-function log.
+      error: '棋桌暂时有点忙，请稍后再试。',
       detail: detail.slice(0, 500),
+      transient: true,
     };
   }
 }

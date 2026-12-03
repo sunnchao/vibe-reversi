@@ -437,8 +437,9 @@ describe('好友房云函数入口（真实 main / dispatchFriends）', () => {
     const message = error instanceof Error ? error.message : String(error);
     expect(response).toEqual({
       ok: false,
-      error: '云端服务暂不可用，请检查环境、集合和云函数部署状态',
+      error: '棋桌暂时有点忙，请稍后再试。',
       detail: message.slice(0, 500),
+      transient: true,
     });
     expect(response.detail).toHaveLength(500);
     expect(db.runTransaction).toHaveBeenCalledTimes(1);

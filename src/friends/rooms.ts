@@ -54,6 +54,14 @@ export interface FriendResponse {
   room?: FriendRoom;
   color?: Color;
   error?: string;
+  /**
+   * A retryable transport/cloud/timing hiccup. Clients should resync quietly
+   * instead of showing `error` to the player. Only set on infrastructure
+   * failures, never on rule-level rejections.
+   */
+  transient?: boolean;
+  /** Server-side diagnostic detail; for logs, never for the player. */
+  detail?: string;
 }
 
 export interface FriendRoomStore {
@@ -131,8 +139,8 @@ function profileOf(request: FriendRequest): { name?: string; avatar?: string } {
   return { name: request.name?.trim() || undefined, avatar: sharedAvatar(request.avatar) || undefined };
 }
 
-function failure(error: string): FriendResponse {
-  return { ok: false, error };
+function failure(error: string, transient = false): FriendResponse {
+  return { ok: false, error, ...(transient ? { transient: true } : {}) };
 }
 
 function seen(room: FriendRoom, role: SeatRole, now: number): void {
@@ -298,7 +306,7 @@ export async function dispatchFriends(
     return save(room, role);
   }
 
-  if (request.rev !== room.rev) return failure('棋局已更新，请同步后重试');
+  if (request.rev !== room.rev) return failure('棋局已更新，请同步后重试', true);
 
   if (request.op === 'leave') {
     delete room.swapBy;
@@ -346,7 +354,7 @@ export async function dispatchFriends(
     if (role !== 'host') return failure('请等待房主开始这一局');
     if (!room.guestId) return failure('请先等待好友入座');
     if (room.swapBy) return failure('请先处理换色请求');
-    if (!peerLive(room, role, now)) return failure('好友暂时离线，请等待重连');
+    if (!peerLive(room, role, now)) return failure('好友暂时离线，请等待重连', true);
     if (request.op === 'start') {
       if (room.phase !== 'waiting' || room.game.over) return failure('当前不能开始，请等待或重新开局');
     } else {
@@ -361,7 +369,7 @@ export async function dispatchFriends(
     return save(room, role);
   }
 
-  if (room.phase !== 'playing' || room.game.over) return failure('当前不在对局中');
+  if (room.phase !== 'playing' || room.game.over) return failure('当前不在对局中', true);
   if (request.op === 'resign') {
     room.game = resignGame(room.game, color);
     room.phase = 'finished';
@@ -369,7 +377,7 @@ export async function dispatchFriends(
     return save(room, role);
   }
 
-  if (room.game.turn !== color) return failure('还没轮到你落子');
+  if (room.game.turn !== color) return failure('还没轮到你落子', true);
   const result = request.op === 'insight'
     ? applyInsight(room.game, color)
     : playMove(room.game, request.index!, color, request.skill ?? null);

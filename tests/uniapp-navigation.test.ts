@@ -11,13 +11,17 @@ import { APP_VERSION, APP_VERSION_CODE, createFeedback, DEFAULT_PREFERENCES, exi
 import { useReversi, type ReversiViewModel } from '../uniapp/lib/use-reversi';
 
 const roomClient = vi.hoisted(() => ({ request: vi.fn(), watch: vi.fn(), stop: vi.fn() }));
-vi.mock('../uniapp/lib/room-client', () => ({
-  FriendRoomClient: class {
-    request = roomClient.request;
-    watch = roomClient.watch;
-    stop = roomClient.stop;
-  },
-}));
+vi.mock('../uniapp/lib/room-client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../uniapp/lib/room-client')>();
+  return {
+    ...actual,
+    FriendRoomClient: class {
+      request = roomClient.request;
+      watch = roomClient.watch;
+      stop = roomClient.stop;
+    },
+  };
+});
 
 const models: ReversiViewModel[] = [];
 const feedbacks: ReturnType<typeof createFeedback>[] = [];
@@ -564,6 +568,18 @@ describe('uni-app room and application lifecycle', () => {
     expect(roomClient.watch).not.toHaveBeenCalled();
   });
 
+  it('hides a cloud failure behind a neutral retry hint on the join screen', async () => {
+    sessionStorage.setItem('fanpan.active-room', '123456');
+    roomClient.request.mockResolvedValueOnce({
+      ok: false,
+      error: '云端服务暂不可用，请检查环境、集合和云函数部署状态',
+      transient: true,
+    });
+    const vm = model(); await vm.load();
+    expect(vm.state).toMatchObject({ screen: 'join', room: null, busy: false, joinError: '暂时没能连上棋桌，请稍后再试。' });
+    expect(vm.state.joinError).not.toContain('云端');
+  });
+
   it('ignores malformed shared room numbers without a request', async () => {
     const vm = model(); await vm.load({ roomId: '12345x' });
     expect(vm.state.screen).toBe('home'); expect(roomClient.request).not.toHaveBeenCalled();
@@ -739,6 +755,28 @@ describe('uni-app tap and move feedback', () => {
     const bomb = playMove(vm.state.game!, 19, 1, 'bomb').game;
     roomClient.request.mockResolvedValueOnce({ ok: true, room: { ...room, rev: 2, game: bomb } });
     await vm.sendMove(19); expect(vibrate.mock.calls).toEqual([[8], [[15, 35, 20]]]);
+  });
+
+  it('keeps transport failures out of player-facing toasts and resyncs silently', async () => {
+    const vm = model(); const { room } = seatedRoom(vm);
+    const moved = { ...room, rev: 2, game: playMove(room.game, 19, 1).game };
+    roomClient.request
+      .mockResolvedValueOnce({ ok: false, error: '暂时无法连接棋桌，请检查网络和云函数配置。', transient: true })
+      .mockResolvedValueOnce({ ok: true, room: moved, color: 1 });
+    await vm.sendMove(19);
+    expect(roomClient.request).toHaveBeenCalledTimes(2);
+    expect(vm.state.toast).toBe('');
+    expect(vm.state.room?.rev).toBe(2);
+    expect(vm.state.game?.history).toHaveLength(1);
+  });
+
+  it('still tells the player about a rule-level rejection', async () => {
+    const vm = model(); const { room } = seatedRoom(vm);
+    roomClient.request
+      .mockResolvedValueOnce({ ok: false, error: '非本房间对局玩家' })
+      .mockResolvedValueOnce({ ok: true, room, color: 1 });
+    await vm.sendMove(19);
+    expect(vm.state.toast).toBe('非本房间对局玩家');
   });
 
   it('cannot resurrect a closed room from an outstanding move response or stale watch', async () => {

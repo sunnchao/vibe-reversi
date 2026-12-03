@@ -108,12 +108,12 @@ describe('FriendRoomClient H5 transport', () => {
 
   it.each([[503, { ok: true }], [200, { unexpected: true }]])('handles server errors and incompatible JSON (%s)', async (status, data) => {
     const client = makeClient(); reply(status, data);
-    expect(await client.request(create)).toEqual({ ok: false, error: '棋桌服务暂不可用，请稍后重试。' });
+    expect(await client.request(create)).toEqual({ ok: false, error: '棋桌服务暂不可用，请稍后重试。', transient: true });
   });
 
   it('returns a recoverable message for network failure', async () => {
     const client = makeClient(); http.mockImplementationOnce(options => options.fail());
-    expect(await client.request(create)).toEqual({ ok: false, error: '棋桌连接中断，请检查网络后重试。' });
+    expect(await client.request(create)).toEqual({ ok: false, error: '棋桌连接中断，请检查网络后重试。', transient: true });
   });
 });
 
@@ -188,6 +188,29 @@ describe('FriendRoomClient polling lifecycle', () => {
     await vi.advanceTimersByTimeAsync(1500); expect(request).toHaveBeenCalledTimes(3);
     client.stop(); await vi.advanceTimersByTimeAsync(10000); expect(request).toHaveBeenCalledTimes(3);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('absorbs one transient poll failure, then reports reconnecting and backs off', async () => {
+    const client = makeClient(); const current = room();
+    const request = vi.spyOn(client, 'request')
+      .mockResolvedValueOnce({ ok: false, error: '暂时无法连接棋桌', transient: true })
+      .mockResolvedValueOnce({ ok: false, error: '暂时无法连接棋桌', transient: true })
+      .mockResolvedValue({ ok: true, room: current, color: 1 });
+    const onStatus = vi.fn(); const onRoom = vi.fn(); client.watch(current.code, onRoom, onStatus);
+    await vi.advanceTimersByTimeAsync(900);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(onStatus).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(onStatus).toHaveBeenLastCalledWith('reconnecting', '暂时无法连接棋桌');
+    // The third poll waits a backed-off 3s instead of hammering the service.
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(request).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(onStatus).toHaveBeenLastCalledWith('connected');
+    expect(onRoom).toHaveBeenCalledWith(current, 1);
+    client.stop();
   });
 
   it('discards a response that arrives after stop and does not schedule another poll', async () => {

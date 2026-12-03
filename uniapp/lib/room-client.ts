@@ -34,6 +34,21 @@ const POLL_INTERVAL_MS = 1500;
 const PUSH_HEARTBEAT_MS = 4500;
 const NUDGE_DEBOUNCE_MS = 120;
 const WARMUP_TTL_MS = 4 * 60 * 1000;
+// The platform already times a function out; this only stops a hung call from
+// stalling the polling loop until the mini program itself gives up.
+const CALL_TIMEOUT_MS = 8000;
+const MAX_POLL_INTERVAL_MS = 6000;
+
+/**
+ * Transport, cloud-function and timing failures are ours to absorb. Only
+ * rule-level rejections (room full, invite expired, illegal move…) may ever be
+ * shown to a player.
+ */
+export function isTransientFailure(response: FriendResponse): boolean {
+  if (typeof response.transient === 'boolean') return response.transient;
+  // Older deployed clients/functions do not send the flag yet.
+  return /云端服务暂不可用|暂时无法连接|棋桌连接中断|棋桌服务暂不可用|云函数需要更新|云环境|部署|环境、集合/.test(response.error ?? '');
+}
 
 // The SDK is shared by every room client in the same mini-program runtime.
 const initializedCloudApis = new WeakSet<CloudApi>();
@@ -94,14 +109,23 @@ export class FriendRoomClient {
 
   private async sendRequest(request: FriendRequest): Promise<FriendResponse> {
     // #ifdef MP-WEIXIN
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const cloud = getWechatCloud();
-      if (!cloud) return { ok: false, error: '好友联机需要配置微信云环境，可先体验独自练习与同屏切磋。' };
-      const response = await cloud.callFunction({ name: 'reversiRoom', data: request });
-      if (!response.result || typeof response.result.ok !== 'boolean') return { ok: false, error: '好友房云函数需要更新，请部署当前版本。' };
+      if (!cloud) return { ok: false, error: '好友联机需要配置微信云环境，可先体验独自练习与同屏切磋。', transient: true };
+      const response = await Promise.race([
+        cloud.callFunction({ name: 'reversiRoom', data: request }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('room call timeout')), CALL_TIMEOUT_MS);
+        }),
+      ]);
+      if (!response.result || typeof response.result.ok !== 'boolean') {
+        return { ok: false, error: '好友房云函数需要更新，请部署当前版本。', transient: true };
+      }
       warmedCloudApis.set(cloud, Date.now());
       return response.result;
-    } catch { return { ok: false, error: '暂时无法连接棋桌，请检查网络和云函数配置。' }; }
+    } catch { return { ok: false, error: '暂时无法连接棋桌，请检查网络和云函数配置。', transient: true }; }
+    finally { clearTimeout(timer); }
     // #endif
     // #ifdef H5
     const apiBase = (import.meta.env.VITE_FRIENDS_API_BASE || '').trim().replace(/\/+$/, '');
@@ -114,14 +138,14 @@ export class FriendRoomClient {
       success: response => {
         const data = response.data as FriendResponse;
         if (response.statusCode === 404 || typeof data !== 'object' || data === null) {
-          resolve({ ok: false, error: unavailable + developmentHelp });
+          resolve({ ok: false, error: unavailable + developmentHelp, transient: true });
         } else if (response.statusCode === 200 && typeof data.ok === 'boolean') {
           resolve(data);
         } else {
-          resolve({ ok: false, error: '棋桌服务暂不可用，请稍后重试。' });
+          resolve({ ok: false, error: '棋桌服务暂不可用，请稍后重试。', transient: true });
         }
       },
-      fail: () => resolve({ ok: false, error: '棋桌连接中断，请检查网络后重试。' }),
+      fail: () => resolve({ ok: false, error: '棋桌连接中断，请检查网络后重试。', transient: true }),
     }));
     // #endif
     // #ifndef H5 || MP-WEIXIN
@@ -138,6 +162,7 @@ export class FriendRoomClient {
     this.stop();
     const generation = this.generation;
     let pushLive = false;
+    let failures = 0;
 
     const schedule = (delayMs: number) => {
       if (generation !== this.generation) return;
@@ -158,14 +183,28 @@ export class FriendRoomClient {
       // name/avatar after creating a room should reach the other seat too.
       const response = await this.request({ action: 'friends', op: 'sync', code, ...(profile?.() ?? {}) });
       if (generation !== this.generation) return;
-      if (response.ok && response.room) { onStatus('connected'); onRoom(response.room, response.color); }
-      else onStatus('reconnecting', response.error);
-      if (generation === this.generation) schedule(response.ok ? nextInterval() : POLL_INTERVAL_MS);
+      if (response.ok && response.room) {
+        failures = 0;
+        onStatus('connected'); onRoom(response.room, response.color);
+      } else {
+        failures++;
+        // A single dropped poll is normal on mobile networks. Only a repeated
+        // failure deserves a reconnect indicator; rule-level failures are final.
+        if (failures > 1 || !isTransientFailure(response)) onStatus('reconnecting', response.error);
+      }
+      if (generation === this.generation) {
+        // Back off while the service is unreachable instead of hammering it.
+        const delay = failures
+          ? Math.min(POLL_INTERVAL_MS * 2 ** (failures - 1), MAX_POLL_INTERVAL_MS)
+          : nextInterval();
+        schedule(delay);
+      }
     };
 
     // #ifdef MP-WEIXIN
     this.startRealtimeWatch(code, generation, room => {
       pushLive = true;
+      failures = 0;
       onStatus('connected');
       onRoom(room, undefined);
     }, () => {
